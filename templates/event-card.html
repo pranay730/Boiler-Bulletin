@@ -3,10 +3,10 @@
     <img class="event-image" src="{{ url_for('flyer_image', event_id=event.id) if event.has_flyer else event.image_url }}"
          alt="{{ event.image_alt }}" loading="lazy" decoding="async" referrerpolicy="no-referrer">
   {% endif %}
-  {% if event.rsvp_url %}<a class="rsvp" href="{{ event.rsvp_url }}">RSVP for {{ event.title }}</a>{% endif %}
   <p class="category">{{ event.category }}</p>
   <h3>{{ event.title }}</h3>
-  <p class="event-time">{{ event.starts_at | campus_date }} ET</p>
+  <p class="event-time"><time datetime="{{ event.starts_at }}">{{ event.starts_at | campus_date }} ET</time></p>
   <p>{{ event.location }}</p>
   {% if event.description %}<p class="description">{{ event.description }}</p>{% endif %}
+  {% if event.rsvp_url %}<a class="rsvp" href="{{ event.rsvp_url }}">RSVP for {{ event.title }}</a>{% endif %}
 </article>

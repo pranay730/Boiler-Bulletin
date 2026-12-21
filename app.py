@@ -5,6 +5,7 @@ import secrets
 import sqlite3
 from datetime import datetime
 from io import BytesIO
+from itertools import groupby
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -14,6 +15,9 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from flask import (
     Flask, Response, abort, flash, g, redirect, render_template, request, session, url_for,
 )
+
+import instagram_sync
+import instagram_watchlist
 
 app = Flask(__name__)
 app.config.update(
@@ -73,6 +77,7 @@ def db():
                 image BLOB NOT NULL
             )
         """)
+        instagram_watchlist.initialize(g.db)
     return g.db
 
 
@@ -81,6 +86,12 @@ def close_db(_error):
     connection = g.pop("db", None)
     if connection is not None:
         connection.close()
+
+
+@app.template_filter()
+def schedule_day(value):
+    date = datetime.fromisoformat(value)
+    return f"{date:%A, %B} {date.day}"
 
 
 @app.template_filter()
@@ -137,10 +148,14 @@ def index():
     today = now.date().isoformat()
     query = request.args.get("q", "").strip()[:120]
     category = request.args.get("category", "")
-    day = request.args.get("day", "")
+    day = request.args.get("day", "today")
+    if day not in ("today", "upcoming", "all"):
+        day = "today"
+    published = EVENT_SELECT + " WHERE published = 1"
+    date_filter = "" if day == "all" else " AND starts_at >= ?"
     events = db().execute(
-        EVENT_SELECT + " WHERE published = 1 AND starts_at >= ? ORDER BY starts_at, id",
-        (today,),
+        published + date_filter + " ORDER BY starts_at, id",
+        () if day == "all" else (today,),
     ).fetchall()
     events = [
         event for event in events
@@ -150,8 +165,11 @@ def index():
             event[field] for field in ("title", "location", "description", "category")
         ).casefold()
     ]
+    event_groups = [
+        (date, list(group)) for date, group in groupby(events, key=lambda event: event["starts_at"][:10])
+    ]
     return render_template(
-        "index.html", events=events, categories=CATEGORIES, query=query,
+        "index.html", events=events, event_groups=event_groups, categories=CATEGORIES, query=query,
         category=category, day=day,
     )
 
@@ -188,7 +206,11 @@ def check_csrf():
 def read_flyer(upload):
     if not upload:
         return None
-    contents = upload.stream.read(FLYER_LIMIT + 1)
+    return normalize_flyer(upload.stream)
+
+
+def normalize_flyer(stream):
+    contents = stream.read(FLYER_LIMIT + 1)
     if len(contents) > FLYER_LIMIT:
         raise ValueError("Upload a flyer of 5 MB or less.")
     try:
@@ -214,6 +236,8 @@ def submit_event():
         values = request.form
         try:
             event = event_values(values)
+            instagram = values.get("instagram", "").strip()
+            handle = instagram_watchlist.instagram_handle(instagram) if instagram else None
             flyer = read_flyer(request.files.get("flyer"))
         except ValueError as error:
             return render_template("submit.html", values=values, categories=CATEGORIES, error=error), 400
@@ -224,6 +248,8 @@ def submit_event():
             )
             if flyer is not None:
                 connection.execute("INSERT INTO flyers VALUES (?, ?)", (cursor.lastrowid, flyer))
+            if handle:
+                instagram_watchlist.add_accounts(connection, [(handle, "submission")])
         flash("Event sent to the curator for review.")
         return redirect(url_for("submit_event"), code=303)
     return render_template("submit.html", values=values, categories=CATEGORIES)
@@ -404,3 +430,8 @@ def import_events(file):
             INSERT_EVENT + " ON CONFLICT(source_key) DO NOTHING", entries,
         )
     click.echo(f"Imported {result.rowcount} drafts. Skipped {len(entries) - result.rowcount} duplicates.")
+
+
+instagram_sync.register(app, db, event_values, INSERT_EVENT, CAMPUS_TIME, CATEGORIES, normalize_flyer)
+
+instagram_watchlist.register(app, db)

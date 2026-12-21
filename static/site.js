@@ -20,8 +20,8 @@ if (copyButton && navigator.clipboard) {
   });
 }
 
-const reviewCard = document.querySelector("[data-review-card]");
-if (reviewCard) {
+function bindReviewSwipe(reviewCard) {
+  if (!reviewCard) return;
   let swipeStart;
   reviewCard.addEventListener("pointerdown", (event) => {
     if (event.pointerType === "mouse" || !event.isPrimary || event.target.closest("a")) return;
@@ -58,4 +58,35 @@ if (flyerUpload) {
       preview.src = previewUrl;
     }
   });
+}
+
+bindReviewSwipe(document.querySelector("[data-review-card]"));
+
+let liveEvents = document.querySelector("[data-live-events]");
+if (liveEvents) {
+  let refreshing = false;
+  async function refreshEvents() {
+    if (document.hidden || refreshing || liveEvents.contains(document.activeElement)) return;
+    refreshing = true;
+    try {
+      const response = await fetch(window.location.href, { cache: "no-store" });
+      if (!response.ok || response.redirected) return;
+      const page = new DOMParser().parseFromString(await response.text(), "text/html");
+      const updated = page.querySelector("[data-live-events]");
+      if (updated && updated.innerHTML !== liveEvents.innerHTML
+          && !liveEvents.contains(document.activeElement)) {
+        liveEvents.replaceWith(updated);
+        liveEvents = updated;
+        bindReviewSwipe(liveEvents.querySelector("[data-review-card]"));
+      }
+    } catch {
+      // Keep the visible list if the connection drops and retry on the next check.
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  window.setInterval(refreshEvents, 15000);
+  window.addEventListener("focus", refreshEvents);
+  document.addEventListener("visibilitychange", refreshEvents);
 }

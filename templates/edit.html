@@ -2,29 +2,37 @@
 {% from "event-fields.html" import details, flyer %}
 {% block title %}{{ 'Edit event' if event else 'New event' }} · Boiler Bulletin{% endblock %}
 {% block content %}
-<section class="wrap content narrow">
-  <a href="{{ url_for('admin') }}">Back to event desk</a>
-  <h1>{{ 'Edit event' if event else 'New event' }}</h1>
-  {% if event %}<p>{{ "Published" if event.published else ("Rejected" if event.rejected else "Draft") }} · {{ "Student request" if (event.source_key or "").startswith("student:") else ("Imported" if event.source_key else "Manual") }}</p>{% endif %}
+<section class="wrap content workspace">
+  <a class="admin-back" href="{{ url_for('admin') }}">Back to review queue</a>
+  <div class="workspace-heading">
+    <h1>{{ 'Edit event' if event else 'New event' }}</h1>
+    {% if event %}<p>{{ "Published" if event.published else ("Rejected" if event.rejected else "Draft") }} · {{ "Student request" if (event.source_key or "").startswith("student:") else ("Imported" if event.source_key else "Manual") }}</p>{% endif %}
+  </div>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-  <form class="card stack" method="post" enctype="multipart/form-data">
+  <form class="admin-edit-form" method="post" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-    {{ details(values, categories) }}
-    <label>Source URL (optional)<input type="url" name="source_url" value="{{ values.source_url or '' }}" maxlength="2048"></label>
-    {{ flyer() }}
-    <label>Picture description for screen readers (optional)<input name="image_alt" value="{{ values.image_alt or '' }}" maxlength="250"></label>
-    <label>Picture URL (optional, used when there is no uploaded flyer)<input type="url" name="image_url" value="{{ values.image_url or '' }}" maxlength="2048"></label>
-    {% if event and event.has_flyer %}
-      <img class="event-image" src="{{ url_for('flyer_image', event_id=event.id) }}" alt="{{ event.image_alt }}">
-      <label class="check"><input type="checkbox" name="remove_flyer" value="1"> Remove uploaded flyer</label>
-    {% elif event and event.image_url %}
-      <img class="event-image" src="{{ event.image_url }}" alt="{{ event.image_alt }}" referrerpolicy="no-referrer">
-    {% endif %}
-    {% if event and event.source_url %}<a href="{{ event.source_url }}">Open saved source</a>{% endif %}
+    <section class="card stack" aria-labelledby="admin-details-title">
+      <h2 id="admin-details-title">Event details</h2>
+      {{ details(values, categories) }}
+    </section>
+    <section class="card stack upload-card" aria-labelledby="admin-flyer-title">
+      <h2 id="admin-flyer-title">Flyer and source</h2>
+      {{ flyer() }}
+      <label>Source URL (optional)<input type="url" name="source_url" value="{{ values.source_url or '' }}" maxlength="2048"></label>
+      <label>Picture description for screen readers (optional)<input name="image_alt" value="{{ values.image_alt or '' }}" maxlength="250"></label>
+      <label>Picture URL (optional, used when there is no uploaded flyer)<input type="url" name="image_url" value="{{ values.image_url or '' }}" maxlength="2048"></label>
+      {% if event and event.has_flyer %}
+        <img class="event-image" src="{{ url_for('flyer_image', event_id=event.id) }}" alt="{{ event.image_alt }}">
+        <label class="check"><input type="checkbox" name="remove_flyer" value="1"> Remove uploaded flyer</label>
+      {% elif event and event.image_url %}
+        <img class="event-image" src="{{ event.image_url }}" alt="{{ event.image_alt }}" referrerpolicy="no-referrer">
+      {% endif %}
+      {% if event and event.source_url %}<a href="{{ event.source_url }}">Open saved source</a>{% endif %}
+    </section>
     <button>{{ "Save changes" if event else "Save draft" }}</button>
   </form>
   {% if event %}
-    <div class="actions">
+    <div class="actions admin-event-actions">
       {% if not event.rejected %}
       <form method="post" action="{{ url_for('change_event', event_id=event.id, action='unpublish' if event.published else 'publish') }}">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
@@ -36,10 +44,9 @@
         <button class="secondary">Delete event</button>
       </form>
     </div>
-    <section class="card stack" aria-labelledby="caption-title">
+    <section class="card stack admin-caption" aria-labelledby="caption-title">
       <h2 id="caption-title">Instagram caption</h2>
-      <p>Edit this caption before copying it for Instagram.</p>
-      <label>Caption for saved event<textarea id="caption" rows="7">{{ event.title }}
+        <label>Caption for saved event<textarea id="caption" rows="7">{{ event.title }}
 {{ event.starts_at | campus_date }} ET
 {{ event.location }}
 

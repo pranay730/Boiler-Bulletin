@@ -15,6 +15,11 @@
     <section class="card stack" aria-labelledby="details-heading">
       <h2 id="details-heading">Event details</h2>
       {{ details(values, categories) }}
+      <label>Organizer’s public Instagram (optional)
+        <input name="instagram" value="{{ values.instagram or '' }}" maxlength="300"
+               placeholder="@clubname or profile link" autocapitalize="none" aria-describedby="instagram-hint">
+      </label>
+      <p class="field-note" id="instagram-hint">We may check this account for future Purdue events.</p>
     </section>
     <section class="card stack upload-card" aria-labelledby="flyer-heading" data-flyer-upload>
       <h2 id="flyer-heading">Add your flyer</h2>

@@ -20,7 +20,7 @@ Open http://127.0.0.1:5000 for the student feed and http://127.0.0.1:5000/admin 
 
 ## Import drafts
 
-Source integrations can submit normalized event records through the CLI. Instagram and Facebook collection and automatic posting are outside this first build.
+Source integrations can submit normalized event records through the CLI. The Instagram command below can also create drafts directly.
 
 ```sh
 flask --app app import-events path/to/events.json
@@ -83,5 +83,76 @@ pending, and **Undo last decision** returns the most recently decided event to
 the queue. **Published** lists events the curator can update or unpublish.
 Uploaded flyers are visible only to the curator until the event is published.
 
-The first review build uses the existing JSON importer for social fixtures.
-Live Instagram and Facebook access and scheduled collection are later phases.
+## Discover Instagram accounts and import drafts
+
+Students can include an organizer’s public Instagram username or profile link
+when submitting an event. Successful submissions add the normalized account to
+the watchlist once. The watchlist also grows from public Purdue directory links
+and the BoilerLink organization directory.
+
+```sh
+flask --app app discover-instagram
+flask --app app discover-instagram --limit 50
+flask --app app discover-instagram --account @psubevents
+```
+
+Discovery checks up to 25 BoilerLink profiles per run by default and resumes at
+the saved offset. Run it again to continue. Use `--restart` to refresh the
+directories and pick up new or updated listings. Profiles without a public
+Instagram link or labeled username may need to be added by a student or curator.
+
+The default sync source is Instaloader, which needs Python 3.10 or newer.
+It is installed by `requirements.txt` on supported Python versions and checks
+public posts without logging in. Use a probe to check coverage
+without an OpenAI key.
+
+```sh
+flask --app app sync-instagram --probe --account psubevents --limit 5
+flask --app app sync-instagram --dry-run
+flask --app app sync-instagram
+```
+
+Sync rotates through the least recently checked accounts in batches of 10
+(`--account-limit`). Repeat `--account` to check specific profiles.
+The importer considers posts from the past 14 days by default, skips processed
+post IDs, and creates unpublished drafts for curator review. Set
+`OPENAI_API_KEY` to extract events from captions and available images.
+`INSTAGRAM_EXTRACTION_MODEL` defaults to `gpt-4.1-mini`. A dry run makes
+API calls and prints candidates without creating drafts or advancing the
+watchlist. A probe makes no extraction calls.
+
+Meta Business Discovery is available with `--source meta`. Set
+`INSTAGRAM_GRAPH_VERSION`, `INSTAGRAM_USER_ID`, and
+`INSTAGRAM_ACCESS_TOKEN` for an authorized Meta app.
+Use the same `EVENT_DB` for the web app, discovery, and sync.
+
+The local macOS pilot runs at 9 a.m. local time. It checks another 25 directory
+listings and up to eight posts apiece from `psubevents` and `purduesao`. The
+log is `instance/instagram-pilot.log`. BoilerLink profiles that temporarily
+fail are queued for bounded retries while the scan advances. With no
+`OPENAI_API_KEY`, the pilot runs in probe mode. To enable draft imports, set
+the key in the project's git-ignored `.env` or in the job's environment.
+
+
+Incoming Instagram DMs require a separate authorized Meta Messaging connection.
+The Requests inbox currently receives submissions from **Submit an event**.
+
+### Check public Instagram HTML with Scrapling
+
+Install the optional parser with Python 3.10 or newer.
+
+```sh
+python -m pip install scrapling==0.5.3
+flask --app app sync-instagram --source scrapling --probe
+flask --app app sync-instagram --source scrapling --probe --post-url 'https://www.instagram.com/p/POST_ID/'
+```
+
+The probe reports how many post links and dated posts with captions or images
+Instagram exposes without signing in. It requires no API keys and makes no
+database changes. The starter accounts returned profile pages with no public
+post links in our check. Three direct Purdue post URLs also returned no usable
+post metadata. Instaloader is the default for watchlist syncs.
+
+For a readable post, replace `--probe` with `--dry-run` and set
+`OPENAI_API_KEY` to preview candidate events. Scrapling reads public HTML
+metadata, which can differ from the full caption or carousel that Meta returns.

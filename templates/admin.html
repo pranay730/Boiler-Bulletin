@@ -3,11 +3,11 @@
 {% block content %}
 {% set endpoint = 'requests_inbox' if requests_only else 'admin' %}
 {% set queue = 'requests' if requests_only else 'all' %}
-<section class="wrap content workspace">
+<section class="wrap content workspace" data-live-events aria-labelledby="workspace-title">
   <div class="workspace-heading section-title">
     <div>
-      <h1>{{ "Requests inbox" if requests_only else "Review queue" }}</h1>
-      <p>{{ candidates|length }} pending · {{ "Student submissions" if requests_only else "All event submissions" }}</p>
+      <h1 id="workspace-title">{{ "Requests inbox" if requests_only else "Review queue" }}</h1>
+      <p>{{ candidates|length }} pending</p>
     </div>
     {% if session.review_undo %}
       <form method="post" action="{{ url_for('change_event', event_id=session.review_undo[0], action='undo') }}">
@@ -20,7 +20,6 @@
   {% if candidates %}
     <div class="review-layout">
       <nav class="card candidate-panel" aria-label="Pending events">
-        <h2>Pending events</h2>
         <ul>
           {% for candidate in candidates %}
             <li><a href="{{ url_for(endpoint, event=candidate.id) }}" {% if event and event.id == candidate.id %}aria-current="page"{% endif %}>
@@ -34,13 +33,13 @@
         <div class="review-detail">
           <div class="review-toolbar">
             <h2>Student preview</h2>
-            <a href="{{ url_for('edit_event', event_id=event.id) }}">Edit event details</a>
+            <a href="{{ url_for('edit_event', event_id=event.id) }}">Edit details</a>
           </div>
           <div class="review-swipe" data-review-card>
             {% include "event-card.html" %}
           </div>
           <div class="actions review-actions">
-            {% for action, label in [('reject', 'Reject'), ('publish', 'Approve & publish')] %}
+            {% for action, label in [('publish', 'Approve & publish'), ('reject', 'Reject')] %}
               <form method="post" data-review-action="{{ action }}" action="{{ url_for('change_event', event_id=event.id, action=action) }}">
                 <input type="hidden" name="csrf" value="{{ csrf_token() }}">
                 <input type="hidden" name="queue" value="{{ queue }}">
@@ -60,7 +59,7 @@
     </div>
   {% else %}
     <div class="empty">
-      <h2>{{ "No student requests to review" if requests_only else "You’re caught up" }}</h2>
+      <h2>{{ "No student requests to review" if requests_only else "No drafts to review" }}</h2>
       {% if not requests_only %}<p>New submissions and imported events will appear here.</p>{% endif %}
     </div>
   {% endif %}
