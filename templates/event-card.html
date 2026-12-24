@@ -4,9 +4,23 @@
          alt="{{ event.image_alt }}" loading="lazy" decoding="async" referrerpolicy="no-referrer">
   {% endif %}
   <p class="category">{{ event.category }}</p>
-  <h3>{{ event.title }}</h3>
-  <p class="event-time"><time datetime="{{ event.starts_at }}">{{ event.starts_at | campus_date }} ET</time></p>
-  <p>{{ event.location }}</p>
+  <h3>{% if public_event %}<a class="event-title-link" href="{{ url_for('event_detail', public_id=event.public_id) }}">{{ event.title }}</a>{% else %}{{ event.title }}{% endif %}</h3>
+  <p class="event-time"><time datetime="{{ event.starts_at }}">{{ event.starts_at | campus_date }}{% if event.end_time %} – {{ event.end_time | display_time }}{% endif %} ET</time></p>
+  <p><a class="venue" href="https://www.google.com/maps/search/?api=1&amp;query={{ (event.location ~ ', Purdue University, West Lafayette')|urlencode }}" target="_blank" rel="noopener noreferrer">{{ event.location }}</a></p>
+  {% set more = namespace(visible=false) %}
+  {% for key in extras %}{% if event[key] %}{% set more.visible = true %}{% endif %}{% endfor %}
+  {% set expandable = compact and (event.description or event.rsvp_url or more.visible) %}
+  {% if expandable %}
+    <details class="event-details" id="details-{{ event.id }}">
+      <summary><span>View details</span><span>Hide details</span><span class="sr-only"> for {{ event.title }}</span></summary>
+  {% endif %}
   {% if event.description %}<p class="description">{{ event.description }}</p>{% endif %}
+  {% if more.visible %}
+    <dl class="event-facts">{% for key, label in extras.items() %}{% if event[key] %}
+      <dt>{{ label }}</dt><dd>{{ event[key] }}</dd>
+    {% endif %}{% endfor %}</dl>
+  {% endif %}
   {% if event.rsvp_url %}<a class="rsvp" href="{{ event.rsvp_url }}">RSVP for {{ event.title }}</a>{% endif %}
+  {% if public_event %}<a class="event-page-link" href="{{ url_for('event_detail', public_id=event.public_id) }}">Open event page →</a>{% endif %}
+  {% if expandable %}</details>{% endif %}
 </article>

@@ -1,13 +1,18 @@
 import hmac
+import hashlib
+import time
+from urllib.error import HTTPError
+from pillow_heif import register_heif_opener
+from flyer_tools import EXTRAS, fingerprints, qr_info
 import json
 import os
 import secrets
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from itertools import groupby
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import click
@@ -16,10 +21,13 @@ from flask import (
     Flask, Response, abort, flash, g, redirect, render_template, request, session, url_for,
 )
 
+import flyer_review
 import instagram_sync
 import instagram_watchlist
 
+register_heif_opener()
 app = Flask(__name__)
+app.jinja_env.globals["extras"] = EXTRAS
 app.config.update(
     SECRET_KEY=os.environ.get("SECRET_KEY"),
     ADMIN_PASSWORD=os.environ.get("ADMIN_PASSWORD"),
@@ -58,10 +66,13 @@ def db():
             )
         """)
         event_columns = {
+            **{key: "TEXT NOT NULL DEFAULT ''" for key in EXTRAS},
             "image_url": "TEXT NOT NULL DEFAULT ''",
             "image_alt": "TEXT NOT NULL DEFAULT ''",
             "rsvp_url": "TEXT NOT NULL DEFAULT ''",
+            "end_time": "TEXT NOT NULL DEFAULT ''",
             "rejected": "INTEGER NOT NULL DEFAULT 0",
+            "public_id": "TEXT NOT NULL DEFAULT ''",
         }
         columns = {row["name"] for row in g.db.execute("PRAGMA table_info(events)")}
         if event_columns.keys() - columns:
@@ -77,6 +88,19 @@ def db():
                 image BLOB NOT NULL
             )
         """)
+        g.db.execute("CREATE TABLE IF NOT EXISTS scan_cache (key TEXT PRIMARY KEY, result TEXT, created REAL)")
+        g.db.execute("""CREATE TABLE IF NOT EXISTS flyer_index (
+            event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+            digest TEXT, hashes TEXT)""")
+        g.db.execute("""CREATE TRIGGER IF NOT EXISTS forget_flyer AFTER DELETE ON flyers
+                       BEGIN DELETE FROM flyer_index WHERE event_id=OLD.event_id; END""")
+        g.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS events_public_id ON events(public_id) WHERE public_id != ''")
+        g.db.execute("""CREATE TRIGGER IF NOT EXISTS assign_event_public_id AFTER INSERT ON events
+                       WHEN NEW.public_id = '' BEGIN UPDATE events SET public_id=lower(hex(randomblob(16)))
+                       WHERE id=NEW.id; END""")
+        if g.db.execute("SELECT 1 FROM events WHERE public_id = '' LIMIT 1").fetchone():
+            with g.db:
+                g.db.execute("UPDATE events SET public_id=lower(hex(randomblob(16))) WHERE public_id = ''")
         instagram_watchlist.initialize(g.db)
     return g.db
 
@@ -99,6 +123,17 @@ def campus_date(value):
     return datetime.fromisoformat(value).strftime("%a, %b %d · %I:%M %p")
 
 
+@app.template_filter()
+def display_time(value):
+    return datetime.strptime(value, "%H:%M").strftime("%I:%M %p").lstrip("0")
+
+
+@app.template_filter()
+def full_event_date(value):
+    date = datetime.fromisoformat(value)
+    return f"{date:%A, %B} {date.day}, {date.year}"
+
+
 def event_values(data):
     values = {}
     limits = dict(zip(FIELDS, (120, 32, 160, 30, 3000, 2048, 2048, 250, 2048)))
@@ -107,6 +142,21 @@ def event_values(data):
         if not isinstance(value, str) or len(value.strip()) > limits[field]:
             raise ValueError(f"Invalid or too long: {field.replace('_', ' ')}.")
         values[field] = value.strip()
+    if "starts_at" not in data and "date" in data:
+        values["starts_at"] = f"{data['date']}T{data.get('time', '')}"
+    for key in EXTRAS:
+        detail = data.get(key, "")
+        if not isinstance(detail, str) or len(detail.strip()) > 200:
+            raise ValueError(f"Check {EXTRAS[key].lower()}.")
+        values[key] = detail.strip()
+    end = data.get("end_time", "")
+    if end:
+        try:
+            if datetime.strptime(end, "%H:%M").strftime("%H:%M") != end:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError("Enter a valid end time.") from None
+    values["end_time"] = end or ""
     if not values["title"] or not values["location"]:
         raise ValueError("Enter an event title and location.")
     try:
@@ -130,9 +180,9 @@ def event_values(data):
     return values
 
 
-INSERT_EVENT = """
-    INSERT INTO events (title, starts_at, location, category, description, source_url, image_url, image_alt, rsvp_url, source_key)
-    VALUES (:title, :starts_at, :location, :category, :description, :source_url, :image_url, :image_alt, :rsvp_url, :source_key)
+INSERT_EVENT = f"""
+    INSERT INTO events (title, starts_at, end_time, location, category, description, source_url, image_url, image_alt, rsvp_url, source_key, {", ".join(EXTRAS)})
+    VALUES (:title, :starts_at, :end_time, :location, :category, :description, :source_url, :image_url, :image_alt, :rsvp_url, :source_key, {", ".join(":" + k for k in EXTRAS)})
 """
 
 
@@ -148,9 +198,9 @@ def index():
     today = now.date().isoformat()
     query = request.args.get("q", "").strip()[:120]
     category = request.args.get("category", "")
-    day = request.args.get("day", "today")
+    day = request.args.get("day", "upcoming")
     if day not in ("today", "upcoming", "all"):
-        day = "today"
+        day = "upcoming"
     published = EVENT_SELECT + " WHERE published = 1"
     date_filter = "" if day == "all" else " AND starts_at >= ?"
     events = db().execute(
@@ -162,7 +212,7 @@ def index():
         if (not category or event["category"] == category)
         and (day != "today" or event["starts_at"].startswith(today))
         and query.casefold() in " ".join(
-            event[field] for field in ("title", "location", "description", "category")
+            event[field] for field in ("title", "location", "description", "category", "organizer")
         ).casefold()
     ]
     event_groups = [
@@ -174,6 +224,102 @@ def index():
     )
 
 
+def published_event(public_id):
+    event = db().execute(EVENT_SELECT + " WHERE public_id=? AND published=1 AND rejected=0", (public_id,)).fetchone()
+    if event is None:
+        abort(404)
+    return event
+
+
+@app.get("/events/<public_id>")
+def event_detail(public_id):
+    event = published_event(public_id)
+    return render_template("event-detail.html", event=event, calendars=calendar_links(event))
+
+
+def calendar_data(event):
+    start = datetime.fromisoformat(event["starts_at"]).replace(tzinfo=CAMPUS_TIME)
+    end = None
+    if event["end_time"]:
+        hour, minute = map(int, event["end_time"].split(":"))
+        candidate = start.replace(hour=hour, minute=minute)
+        if candidate < start:
+            candidate += timedelta(days=1)
+        if candidate > start:
+            end = candidate
+    details = [event["description"]] if event["description"] else []
+    details.extend(f"{label}: {event[key]}" for key, label in EXTRAS.items() if event[key])
+    if event["rsvp_url"]:
+        details.append(f"RSVP: {event['rsvp_url']}")
+    return start, end, "\n".join(details)
+
+
+def utc_stamp(value):
+    return value.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def calendar_links(event):
+    start, end, description = calendar_data(event)
+    page_url = url_for("event_detail", public_id=event["public_id"], _external=True)
+    # Web calendar forms expect an end time. Describe the editable default explicitly.
+    missing_end = end is None
+    start_utc = start.astimezone(timezone.utc)
+    end_utc = end.astimezone(timezone.utc) if end else start_utc + timedelta(hours=1)
+    body = description[:800] + ("…" if len(description) > 800 else "")
+    body = "\n\n".join(part for part in (body, "End time was not provided. Adjust the suggested one-hour duration as needed." if missing_end else "",
+                                             f"Event details: {page_url}") if part)
+    google = urlencode({"action": "TEMPLATE", "text": event["title"],
+                        "dates": f"{utc_stamp(start_utc)}/{utc_stamp(end_utc)}",
+                        "details": body, "location": event["location"], "ctz": str(CAMPUS_TIME)})
+    outlook = urlencode({"path": "/calendar/action/compose", "rru": "addevent", "allday": "false",
+                         "subject": event["title"], "body": body, "location": event["location"],
+                         "startdt": start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                         "enddt": end_utc.strftime("%Y-%m-%dT%H:%M:%SZ")})
+    return {"google": "https://calendar.google.com/calendar/render?" + google,
+            "outlook": "https://outlook.office.com/calendar/deeplink/compose?" + outlook,
+            "outlook_personal": "https://outlook.live.com/calendar/0/deeplink/compose?" + outlook,
+            "missing_end": missing_end}
+
+
+def calendar_text(value):
+    return value.replace("\\", "\\\\").replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\\n").replace(";", "\\;").replace(",", "\\,")
+
+
+def calendar_line(line):
+    """Fold iCalendar lines at 75 octets without splitting a UTF-8 character."""
+    parts = []
+    current = ""
+    size = 0
+    for char in line:
+        width = len(char.encode("utf-8"))
+        if size + width > 75:
+            parts.append(current)
+            current, size = " ", 1
+        current += char
+        size += width
+    parts.append(current)
+    return "\r\n".join(parts)
+
+
+@app.get("/events/<public_id>/calendar.ics")
+def event_calendar(public_id):
+    event = published_event(public_id)
+    start, end, description = calendar_data(event)
+    url = url_for("event_detail", public_id=public_id, _external=True)
+
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Boiler Bulletin//Campus Events//EN",
+             "CALSCALE:GREGORIAN", "BEGIN:VEVENT", f"UID:{public_id}@boilerbulletin",
+             f"DTSTAMP:{utc_stamp(datetime.now(timezone.utc))}", f"DTSTART:{utc_stamp(start)}"]
+    if end:
+        lines.append(f"DTEND:{utc_stamp(end)}")
+    lines.extend([f"SUMMARY:{calendar_text(event['title'])}", f"LOCATION:{calendar_text(event['location'])}",
+                  f"DESCRIPTION:{calendar_text(description)}", f"URL:{url}",
+                  "END:VEVENT", "END:VCALENDAR"])
+    return Response("\r\n".join(calendar_line(line) for line in lines) + "\r\n",
+                    content_type="text/calendar; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="boiler-bulletin-{public_id}.ics"'})
+
+
 @app.context_processor
 def template_helpers():
     def csrf_token():
@@ -181,7 +327,9 @@ def template_helpers():
             session["csrf"] = secrets.token_urlsafe(32)
         return session["csrf"]
 
-    return {"csrf_token": csrf_token}
+    return {"csrf_token": csrf_token, "flyer_service": {
+        "cloudflare": "Cloudflare Workers AI", "openai": "OpenAI"
+    }.get(flyer_review.provider()) if flyer_review.credentials() else None}
 
 
 @app.before_request
@@ -214,7 +362,7 @@ def normalize_flyer(stream):
     if len(contents) > FLYER_LIMIT:
         raise ValueError("Upload a flyer of 5 MB or less.")
     try:
-        with Image.open(BytesIO(contents), formats=("JPEG", "PNG", "WEBP")) as image:
+        with Image.open(BytesIO(contents), formats=("JPEG", "PNG", "WEBP", "HEIF")) as image:
             if image.width * image.height > 24_000_000 or getattr(image, "is_animated", False):
                 raise ValueError("Upload a still image up to 24 megapixels.")
             image = ImageOps.exif_transpose(image)
@@ -223,7 +371,114 @@ def normalize_flyer(stream):
             image.save(output, format="WEBP", quality=90)
             return output.getvalue()
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
-        raise ValueError("Upload a valid JPEG, PNG, or WebP flyer.") from None
+        raise ValueError("Upload a valid JPEG, PNG, WebP, or HEIC flyer.") from None
+
+
+def reserve_public_scan(scope="scan", per_address=5, daily=100):
+    # Serialize reservations across workers sharing the same SQLite file.
+    hour = int(datetime.now(CAMPUS_TIME).timestamp()) // 3600
+    address = hmac.digest(app.secret_key.encode(), (scope + (request.remote_addr or "")).encode(), "sha256")
+    with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("CREATE TABLE IF NOT EXISTS flyer_scans (hour INTEGER, address BLOB)")
+        if "scope" not in {row["name"] for row in connection.execute("PRAGMA table_info(flyer_scans)")}:
+            connection.execute("ALTER TABLE flyer_scans ADD COLUMN scope TEXT DEFAULT 'scan'")
+        connection.execute("DELETE FROM flyer_scans WHERE hour < ?", (hour - 23,))
+        total, local = connection.execute(
+            "SELECT count(*), count(*) FILTER (WHERE hour=? AND address=?) FROM flyer_scans WHERE scope=?",
+            (hour, address, scope),
+        ).fetchone()
+        if total >= daily or local >= per_address:
+            return False
+        connection.execute("INSERT INTO flyer_scans VALUES (?, ?, ?)", (hour, address, scope))
+    return True
+
+
+@app.post("/submit/scan")
+def student_scan():
+    if not app.secret_key:
+        abort(503)
+    check_csrf()
+    return scan_flyer(public=True)
+
+
+@app.post("/admin/flyer-summary")
+def flyer_summary():
+    return scan_flyer(public=False)
+
+
+def scan_flyer(*, public):
+    try:
+        image = read_flyer(request.files.get("flyer"))
+    except ValueError as error:
+        return {"error": str(error)}, 400
+    if image is None and public:
+        return {"error": "Choose a flyer to upload."}, 400
+    if image is None:
+        row = db().execute("SELECT image FROM flyers WHERE event_id = ?",
+                           (request.form.get("event_id", type=int),)).fetchone()
+        if not row:
+            return {"error": "Upload a flyer first."}, 400
+        image = row["image"]
+    token = flyer_review.credentials()
+    if not token:
+        return {"error": "Autofill is unavailable. Enter the details manually."}, 503
+    today = datetime.now(CAMPUS_TIME).date()
+    digest, hashes = fingerprints(image)
+    cache_key = f"v2:{flyer_review.provider()}:{os.getenv('FLYER_MODEL', '')}:{today}:{digest}"
+    connection = db()
+    with connection:
+        connection.execute("DELETE FROM scan_cache WHERE created < ?", (time.time()-86400,))
+        cached = connection.execute("SELECT result FROM scan_cache WHERE key=?", (cache_key,)).fetchone()
+    regenerate = not public and request.form.get("regenerate") == "1"
+    if cached and not regenerate:
+        values = json.loads(cached["result"])
+    else:
+        for attempt in range(2):
+            allowed = reserve_public_scan() if public else reserve_public_scan("admin", 50, 100)
+            if not allowed:
+                return {"error": "Autofill limit reached. You can still enter details manually."}, 429
+            try:
+                values = flyer_review.extract(image, token, CATEGORIES, today, regenerate)
+                break
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                transient = isinstance(exc, OSError) and (not isinstance(exc, HTTPError) or exc.code >= 500)
+                if attempt or not transient:
+                    return {"error": "Couldn’t read the flyer. Retry or enter details manually."}, 502
+                time.sleep(.35)
+        if not any(values.get(k) for k in flyer_review.FIELDS):
+            return {"error": "No single event identified. Check the flyer and enter details manually."}, 422
+        if regenerate:
+            if not values.get("description"):
+                return {"error": "No new description available. Keep or edit the current one."}, 422
+            return {"description": values["description"]}
+        link, note = qr_info(image)
+        if link:
+            values["rsvp_url"] = link
+        if note:
+            values["qr_note"] = note
+        with connection:
+            connection.execute("INSERT OR REPLACE INTO scan_cache VALUES (?, ?, ?)",
+                               (cache_key, json.dumps(values), time.time()))
+    exclude = None if public else request.form.get("event_id", type=int)
+    images = flyer_review.image_matches(connection, digest, hashes, exclude, public)
+    return {"values": values, "today": today.isoformat(), "image_matches": images}
+
+
+@app.post("/submit/possible-duplicates")
+def public_duplicates():
+    check_csrf()
+    return possible_duplicates(public=True)
+
+
+@app.post("/admin/possible-duplicates")
+def possible_duplicates(public=False):
+    data = request.form
+    return {"matches": flyer_review.matches(
+        db(), data.get("title", ""), data.get("date", ""), data.get("time", ""),
+        data.get("location", ""), None if public else data.get("event_id", type=int),
+        public, data.get("rsvp_url", ""), data.get("organizer", ""),
+    )}
 
 
 @app.route("/submit", methods=["GET", "POST"])
@@ -242,17 +497,45 @@ def submit_event():
         except ValueError as error:
             return render_template("submit.html", values=values, categories=CATEGORIES, error=error), 400
         connection = db()
+        if not reserve_public_scan("submit", 12, 500):
+            return render_template("submit.html", values=values, categories=CATEGORIES,
+                                   error="Submission limit reached. Please try again later."), 429
         with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            recent = hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest()
+            key = f"student:{recent}"
+            if connection.execute("SELECT 1 FROM events WHERE source_key=? AND rejected=0", (key,)).fetchone():
+                flash("This event has already been submitted.")
+                return redirect(url_for("submit_event"), code=303)
+            if connection.execute("SELECT 1 FROM events WHERE source_key=?", (key,)).fetchone():
+                key += ":" + secrets.token_hex(8)
             cursor = connection.execute(
-                INSERT_EVENT, dict(event, source_key=f"student:{secrets.token_hex(16)}"),
+                INSERT_EVENT, dict(event, source_key=key),
             )
             if flyer is not None:
                 connection.execute("INSERT INTO flyers VALUES (?, ?)", (cursor.lastrowid, flyer))
+                flyer_review.index_image(connection, cursor.lastrowid, flyer)
             if handle:
                 instagram_watchlist.add_accounts(connection, [(handle, "submission")])
         flash("Event sent to the curator for review.")
         return redirect(url_for("submit_event"), code=303)
     return render_template("submit.html", values=values, categories=CATEGORIES)
+
+
+@app.post("/submit/preview")
+def card_preview():
+    check_csrf()
+    try:
+        values = event_values(request.form)
+        image = read_flyer(request.files.get("flyer"))
+    except ValueError as error:
+        return {"error": str(error)}, 400
+    if image:
+        import base64
+        values["image_url"] = "data:image/webp;base64," + base64.b64encode(image).decode()
+    else:
+        values["image_url"] = ""
+    return render_template("event-card.html", event=dict(values, id="preview"), compact=True)
 
 
 @app.get("/flyers/<int:event_id>")
@@ -299,8 +582,18 @@ def admin():
     current = next((event for event in candidates if event["id"] == selected), None)
     if current is None:
         current = next((event for event in candidates if event["id"] > after), None)
+    related = []
+    if current:
+        found = flyer_review.matches(db(), current["title"], current["starts_at"][:10],
+                                     current["starts_at"][11:16], current["location"], current["id"],
+                                     rsvp=current["rsvp_url"], organizer=current["organizer"])
+        if current["has_flyer"]:
+            image = db().execute("SELECT image FROM flyers WHERE event_id=?", (current["id"],)).fetchone()
+            found.extend(flyer_review.image_matches(db(), *fingerprints(image["image"]), current["id"], False))
+        for match_id in dict.fromkeys(item["id"] for item in found):
+            related.append(get_event(match_id))
     return render_template(
-        "admin.html", event=current, candidates=candidates, requests_only=requests_only,
+        "admin.html", event=current, candidates=candidates, requests_only=requests_only, related=related,
     )
 
 
@@ -340,14 +633,16 @@ def edit_event(event_id=None):
                 cursor = connection.execute(INSERT_EVENT, dict(values, source_key=None))
                 event_id = cursor.lastrowid
             else:
-                connection.execute("""
-                    UPDATE events SET title=:title, starts_at=:starts_at, location=:location,
+                connection.execute(f"""
+                    UPDATE events SET title=:title, starts_at=:starts_at, end_time=:end_time, location=:location,
                         category=:category, description=:description, source_url=:source_url,
-                        image_url=:image_url, image_alt=:image_alt, rsvp_url=:rsvp_url
+                        image_url=:image_url, image_alt=:image_alt, rsvp_url=:rsvp_url,
+                        {", ".join(k + "=:" + k for k in EXTRAS)}
                     WHERE id=:id
                 """, dict(values, id=event_id))
             if flyer is not None:
                 connection.execute("INSERT OR REPLACE INTO flyers VALUES (?, ?)", (event_id, flyer))
+                flyer_review.index_image(connection, event_id, flyer)
             elif request.form.get("remove_flyer"):
                 connection.execute("DELETE FROM flyers WHERE event_id = ?", (event_id,))
         flash("Event saved.")

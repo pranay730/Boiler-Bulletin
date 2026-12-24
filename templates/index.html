@@ -48,7 +48,9 @@
       {% endif %}
       <div class="grid discovery-grid">
         {% for event in day_events %}
-          {% include "event-card.html" %}
+          {% with compact=true, public_event=true %}
+            {% include "event-card.html" %}
+          {% endwith %}
         {% endfor %}
       </div>
     </div>

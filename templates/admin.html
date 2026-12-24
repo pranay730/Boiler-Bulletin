@@ -35,6 +35,23 @@
             <h2>Student preview</h2>
             <a href="{{ url_for('edit_event', event_id=event.id) }}">Edit details</a>
           </div>
+          {% if related %}
+            <details class="similar-events">
+              <summary>Compare {{ related|length }} possible duplicate{{ "s" if related|length != 1 }}</summary>
+              {% for other in related %}
+                <div class="compare-pair">
+                  {% for candidate in [event, other] %}
+                    <div>
+                      <a href="{{ url_for('edit_event', event_id=candidate.id) }}" target="_blank" rel="noopener">
+                        {{ "Current" if loop.first else ("Rejected" if candidate.rejected else "Published" if candidate.published else "Draft") }}
+                      </a>
+                      {% with event=candidate %}{% include "event-card.html" %}{% endwith %}
+                    </div>
+                  {% endfor %}
+                </div>
+              {% endfor %}
+            </details>
+          {% endif %}
           <div class="review-swipe" data-review-card>
             {% include "event-card.html" %}
           </div>

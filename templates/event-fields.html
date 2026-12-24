@@ -1,18 +1,71 @@
-{% macro details(values, categories) %}
+{% macro description_links(values) %}
+<label>Description (optional)<textarea name="description" rows="3" maxlength="3000" placeholder="What should students know before they go?">{{ values.description or '' }}</textarea></label>
+<label>RSVP link (optional)<input type="url" name="rsvp_url" value="{{ values.rsvp_url or '' }}" maxlength="2048" placeholder="https://"></label>
+{% endmacro %}
+
+{% macro time_picker(name, label, value, required=false) %}
+<div class="time-picker" data-time-picker>
+  <label id="{{ name }}-label" for="{{ name }}-native">{{ label }}</label>
+  <input id="{{ name }}-native" type="time" name="{{ name }}" value="{{ value }}" {% if required %}required{% endif %}>
+  <div class="time-picker-controls" role="group" aria-labelledby="{{ name }}-label" data-time-controls hidden>
+    <select id="{{ name }}-hour" data-hour aria-label="{{ label }} hour">
+      <option value="">Hour</option>
+      {% for hour in range(1, 13) %}<option value="{{ hour }}">{{ hour }}</option>{% endfor %}
+    </select>
+    <select data-minute aria-label="{{ label }} minute">
+      <option value="">Min</option>
+      {% for minute in range(60) %}<option value="{{ '%02d' | format(minute) }}">{{ '%02d' | format(minute) }}</option>{% endfor %}
+    </select>
+    <select data-period aria-label="{{ label }} AM or PM">
+      <option value="">AM/PM</option>
+      <option value="AM">AM</option>
+      <option value="PM">PM</option>
+    </select>
+  </div>
+</div>
+{% endmacro %}
+
+{% macro details(values, categories, student=false) %}
 <label>Event name<input name="title" value="{{ values.title or '' }}" maxlength="120" required placeholder="e.g. Study Break and Board Games"></label>
 <div class="field-pair">
-  <label>Date and time (ET)<input type="datetime-local" name="starts_at" value="{{ values.starts_at or '' }}" required></label>
+  <label>Date<input type="date" name="date" value="{{ values.starts_at[:10] if values.starts_at else values.date or '' }}" required></label>
   <label>Category<select name="category" required>
     <option value="">Choose a category</option>
     {% for cat in categories %}<option {% if values.category == cat %}selected{% endif %}>{{ cat }}</option>{% endfor %}
   </select></label>
 </div>
+<div class="field-pair">
+  {% if student %}
+  {{ time_picker('time', 'Start time (ET)', values.starts_at[11:16] if values.starts_at else values.time or '', true) }}
+  {{ time_picker('end_time', 'End time (ET, optional)', values.end_time or '') }}
+  {% else %}
+  <label>Start time (ET)<input type="time" name="time" value="{{ values.starts_at[11:16] if values.starts_at else values.time or '' }}" required></label>
+  <label>End time (ET, optional)<input type="time" name="end_time" value="{{ values.end_time or '' }}"></label>
+  {% endif %}
+</div>
 <label>Location<input name="location" value="{{ values.location or '' }}" maxlength="160" required placeholder="Building, room, or meeting spot"></label>
-<label>Description (optional)<textarea name="description" rows="4" maxlength="3000" placeholder="What should students know before they go?">{{ values.description or '' }}</textarea></label>
-<label>RSVP link (optional)<input type="url" name="rsvp_url" value="{{ values.rsvp_url or '' }}" maxlength="2048" placeholder="https://"></label>
+{% if not student %}{{ description_links(values) }}{% endif %}
+<details class="more-fields" data-more>
+  <summary>{% if student %}Additional details (optional) <span data-optional-count hidden></span>{% else %}Organizer, admission and other details{% endif %}</summary>
+  <div class="stack">
+    {% if student %}{{ description_links(values) }}{% endif %}
+    {% for key, label in extras.items() %}
+      <label>{{ label }}<input name="{{ key }}" data-extra value="{{ values[key] or '' }}" maxlength="200"></label>
+    {% endfor %}
+    {% if student %}
+      <label>Organizer’s public Instagram
+        <input name="instagram" value="{{ values.instagram or '' }}" maxlength="300"
+               placeholder="@clubname or profile link" autocapitalize="none" aria-describedby="instagram-hint">
+      </label>
+      <p class="field-note" id="instagram-hint">We may check this account for future Purdue events.</p>
+    {% endif %}
+  </div>
+</details>
 {% endmacro %}
 
-{% macro flyer() %}
-<label>Flyer (optional)<input type="file" name="flyer" accept="image/jpeg,image/png,image/webp" aria-describedby="flyer-hint"></label>
-<p class="field-note" id="flyer-hint">JPEG, PNG, or WebP, up to 5 MB.</p>
+{% macro flyer(student=false) %}
+<label class="dropzone{% if student %} student-dropzone{% endif %}">
+{% if student %}<strong>Choose a flyer</strong><span>Or drag and drop or paste an image</span>{% else %}<strong>Drop a flyer or paste an image</strong><span>Choose a file from your device</span>{% endif %}
+<input type="file" name="flyer" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" aria-describedby="flyer-hint"></label>
+<p class="field-note" id="flyer-hint">Optional · JPEG, PNG, WebP or HEIC · 5 MB maximum</p>
 {% endmacro %}

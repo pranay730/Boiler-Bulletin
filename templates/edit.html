@@ -11,13 +11,19 @@
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   <form class="admin-edit-form" method="post" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-    <section class="card stack" aria-labelledby="admin-details-title">
-      <h2 id="admin-details-title">Event details</h2>
-      {{ details(values, categories) }}
-    </section>
-    <section class="card stack upload-card" aria-labelledby="admin-flyer-title">
+    <section class="card stack upload-card" aria-labelledby="admin-flyer-title" data-flyer-upload>
       <h2 id="admin-flyer-title">Flyer and source</h2>
+      <p class="field-note">{% if flyer_service %}Choosing a flyer sends it to {{ flyer_service }} to fill blank fields. Check the results before saving.{% else %}Autofill is offline. Enter details manually.{% endif %}</p>
       {{ flyer() }}
+      <img class="event-image" data-flyer-preview alt="Selected flyer for review" hidden>
+      <div class="stack" data-enabled="{{ 1 if flyer_service else 0 }}" data-summary-url="{{ url_for('flyer_summary') }}" data-event="{{ event.id if event else '' }}" data-saved="{{ 1 if event and event.has_flyer else 0 }}">
+        <button type="button" class="secondary" data-generate {% if not flyer_service %}hidden{% endif %}>Read event from flyer</button>
+
+        {% if flyer_service %}<button type="button" class="text-button" data-regenerate>Regenerate description</button>{% endif %}
+        <p role="status" data-result></p>
+        <div data-suggestions></div>
+        <div hidden data-accept><button type="button">Apply selected details</button></div>
+      </div>
       <label>Source URL (optional)<input type="url" name="source_url" value="{{ values.source_url or '' }}" maxlength="2048"></label>
       <label>Picture description for screen readers (optional)<input name="image_alt" value="{{ values.image_alt or '' }}" maxlength="250"></label>
       <label>Picture URL (optional, used when there is no uploaded flyer)<input type="url" name="image_url" value="{{ values.image_url or '' }}" maxlength="2048"></label>
@@ -28,6 +34,11 @@
         <img class="event-image" src="{{ event.image_url }}" alt="{{ event.image_alt }}" referrerpolicy="no-referrer">
       {% endif %}
       {% if event and event.source_url %}<a href="{{ event.source_url }}">Open saved source</a>{% endif %}
+    </section>
+    <section class="card stack" aria-labelledby="admin-details-title">
+      <h2 id="admin-details-title">Event details</h2>
+      {{ details(values, categories) }}
+      <div role="status" data-duplicates="{{ url_for('possible_duplicates') }}"></div>
     </section>
     <button>{{ "Save changes" if event else "Save draft" }}</button>
   </form>
@@ -47,7 +58,7 @@
     <section class="card stack admin-caption" aria-labelledby="caption-title">
       <h2 id="caption-title">Instagram caption</h2>
         <label>Caption for saved event<textarea id="caption" rows="7">{{ event.title }}
-{{ event.starts_at | campus_date }} ET
+{{ event.starts_at | campus_date }}{% if event.end_time %} – {{ event.end_time | display_time }}{% endif %} ET
 {{ event.location }}
 
 {{ event.description }}</textarea></label>
