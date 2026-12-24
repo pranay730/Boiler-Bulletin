@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: boiler-bulletin-staging
+    runtime: python
+    branch: feat/review-queue
+    plan: 0.5c-512mb
+    autoDeployTrigger: "off"
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --bind "0.0.0.0:$PORT" --workers 1 --threads 2 --timeout 120 app:app
+    healthCheckPath: /
+    disk:
+      name: boiler-bulletin-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: EVENT_DB
+        value: /var/data/events.sqlite3
+      - key: COOKIE_SECURE
+        value: "1"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ADMIN_PASSWORD
+        generateValue: true
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
