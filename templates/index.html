@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <div class="wrap discover-hero">
+    <div>
+      <p class="eyebrow">Purdue University · West Lafayette</p>
+      <h1>What’s happening at Purdue</h1>
+      <div class="discovery-search">
+        <form method="get" action="{{ url_for('index', _anchor='events-title') }}" role="search">
+          <input type="hidden" name="day" value="{{ day }}">
+          {% if category %}<input type="hidden" name="category" value="{{ category }}">{% endif %}
+          <label class="sr-only" for="event-search">Search campus events</label>
+          <input id="event-search" type="search" name="q" value="{{ query }}" maxlength="120" placeholder="Events or venues">
+          <button type="submit">Search</button>
+        </form>
+      </div>
+    </div>
+    <div class="boilermaker-special" aria-hidden="true">
+      <span class="locomotive-cab"></span>
+      <span class="locomotive-engine"></span>
+      <span class="locomotive-wheels"><i></i><i></i><i></i></span>
+    </div>
+  </div>
+</section>
+<section class="wrap content discover-content" data-live-events aria-labelledby="events-title">
+  <div class="section-title">
+    <div>
+      <h2 id="events-title">{{ {"today": "Today on campus", "upcoming": "Upcoming on campus", "all": "All campus events"}[day] }}</h2>
+      <p>{{ events|length }} {{ "event" if events|length == 1 else "events" }}{% if query %} matching “{{ query }}”{% endif %}</p>
+    </div>
+    <nav class="segmented" aria-label="Event date">
+      {% for value, label in [('today', 'Today'), ('upcoming', 'Upcoming')] %}
+        <a href="{{ url_for('index', q=query, category=category, day=value, _anchor='events-title') }}"
+           {% if day == value %}aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+  </div>
+  <nav class="category-nav" aria-label="Event category">
+    {% for value in [''] + (categories | list) %}
+      <a href="{{ url_for('index', q=query, day=day, category=value, _anchor='events-title') }}"
+         {% if category == value %}aria-current="page"{% endif %}>{{ value or "All events" }}</a>
+    {% endfor %}
+  </nav>
+  {% for date, day_events in event_groups %}
+    <div class="schedule-day">
+      {% if day != "today" %}
+        <h3 class="schedule-date"><time datetime="{{ date }}">{{ date | schedule_day }}</time></h3>
+      {% endif %}
+      <div class="grid discovery-grid">
+        {% for event in day_events %}
+          {% with compact=true, public_event=true %}
+            {% include "event-card.html" %}
+          {% endwith %}
+        {% endfor %}
+      </div>
+    </div>
+  {% else %}
+    <div class="empty">
+      <h3>{% if query or category %}No matching events{% elif day == "today" %}No events today{% elif day == "all" %}No published events yet{% else %}No upcoming events yet{% endif %}</h3>
+      {% if query or category or day == "today" %}
+        <a href="{{ url_for('index', day='upcoming', _anchor='events-title') }}">See all upcoming events</a>
+      {% else %}
+        <p>Check back for the next campus bulletin.</p>
+      {% endif %}
+    </div>
+  {% endfor %}
+</section>
+{% endblock %}

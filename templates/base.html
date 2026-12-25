@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Boiler Bulletin{% endblock %}</title>
+  {% block head %}{% endblock %}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600&display=swap">
+  <link rel="stylesheet" href="{{ url_for('static', filename='site.css') }}">
+  <script defer src="{{ url_for('static', filename='site.js') }}"></script>
+</head>
+<body class="{% block body_class %}student-portal{% endblock %}">
+  <header class="site-header">
+    <div class="wrap nav">
+      <a class="brand" href="{{ url_for('index') }}"><span aria-hidden="true">BB</span> Boiler Bulletin</a>
+      {% block navigation %}
+      <nav aria-label="Student navigation">
+        <a href="{{ url_for('index') }}" {% if request.endpoint == "index" %}aria-current="page"{% endif %}>Explore</a>
+        <a class="nav-cta" href="{{ url_for('submit_event') }}" {% if request.endpoint == "submit_event" %}aria-current="page"{% endif %}>Submit an event</a>
+      </nav>
+      {% endblock %}
+    </div>
+  </header>
+  <main>
+    {% for message in get_flashed_messages() %}
+      <div class="wrap flash" role="status">{{ message }}</div>
+    {% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="wrap">Boiler Bulletin · West Lafayette, Indiana</footer>
+</body>
+</html>

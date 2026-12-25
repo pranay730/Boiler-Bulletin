@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{{ event.title }} · Boiler Bulletin{% endblock %}
+{% block head %}
+  {% set page_url = url_for('event_detail', public_id=event.public_id, _external=true) %}
+  <link rel="canonical" href="{{ page_url }}">
+  <meta name="description" content="{{ event.description or event.title ~ ' · ' ~ (event.starts_at | full_event_date) ~ ' · ' ~ event.location }}">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="{{ event.title }} · Boiler Bulletin">
+  <meta property="og:description" content="{{ event.description or (event.starts_at | full_event_date) ~ ' · ' ~ event.location }}">
+  <meta property="og:url" content="{{ page_url }}">
+  {% if event.has_flyer or event.image_url %}
+  <meta property="og:image" content="{{ url_for('flyer_image', event_id=event.id, _external=true) if event.has_flyer else event.image_url }}">
+  {% endif %}
+{% endblock %}
+{% block content %}
+<section class="wrap content event-page">
+  <a class="event-back" href="{{ url_for('index') }}">← All events</a>
+  <div class="event-page-layout{% if not event.has_flyer and not event.image_url %} without-flyer{% endif %}">
+    <div class="event-page-info card stack">
+      <p class="category">{{ event.category }}</p>
+      <h1>{{ event.title }}</h1>
+      <div class="event-page-schedule">
+        <p><time datetime="{{ event.starts_at }}">{{ event.starts_at | full_event_date }}</time></p>
+        <p class="event-time">{{ event.starts_at[11:16] | display_time }}{% if event.end_time %} – {{ event.end_time | display_time }}{% endif %} ET</p>
+        <p><a class="venue" href="https://www.google.com/maps/search/?api=1&amp;query={{ (event.location ~ ', Purdue University, West Lafayette') | urlencode }}" target="_blank" rel="noopener noreferrer">{{ event.location }}</a></p>
+      </div>
+      {% if event.description %}<p class="description">{{ event.description }}</p>{% endif %}
+      {% set facts = namespace(visible=false) %}
+      {% for key in extras %}{% if event[key] %}{% set facts.visible = true %}{% endif %}{% endfor %}
+      {% if facts.visible %}
+      <dl class="event-page-facts">
+        {% for key, label in extras.items() %}{% if event[key] %}<div><dt>{{ label }}</dt><dd>{{ event[key] }}</dd></div>{% endif %}{% endfor %}
+      </dl>
+      {% endif %}
+      <div class="event-page-actions">
+        {% if event.rsvp_url %}<a class="button" href="{{ event.rsvp_url }}">RSVP</a>{% endif %}
+        <details class="calendar-picker">
+          <summary class="button secondary">Add to calendar</summary>
+          <div class="calendar-options">
+            <a href="{{ calendars.google }}" target="_blank" rel="noopener noreferrer">Google Calendar</a>
+            <a href="{{ calendars.outlook }}" target="_blank" rel="noopener noreferrer">Outlook (work or school)</a>
+            <a href="{{ calendars.outlook_personal }}" target="_blank" rel="noopener noreferrer">Outlook.com (personal)</a>
+            <a href="{{ url_for('event_calendar', public_id=event.public_id) }}">Apple Calendar &amp; other apps (.ics)</a>
+            {% if calendars.missing_end %}<p class="field-note">Online calendars suggest a one-hour duration for this event. Adjust it if needed.</p>{% endif %}
+          </div>
+        </details>
+        <button type="button" class="secondary" data-share-event data-title="{{ event.title }}" hidden>Share event</button>
+      </div>
+      <p class="field-note" role="status" data-share-status></p>
+      <div data-share-fallback hidden>
+        <label>Event link<input type="url" readonly value="{{ url_for('event_detail', public_id=event.public_id, _external=true) }}"></label>
+      </div>
+    </div>
+    {% if event.has_flyer or event.image_url %}
+    <div class="event-page-flyer">
+      <img class="event-image" src="{{ url_for('flyer_image', event_id=event.id) if event.has_flyer else event.image_url }}" alt="{{ event.image_alt or 'Flyer for ' ~ event.title }}" decoding="async" referrerpolicy="no-referrer">
+    </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

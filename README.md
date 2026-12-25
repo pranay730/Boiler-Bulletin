@@ -34,17 +34,51 @@ flowchart TD
 | Media | Pillow, WebP, HEIC, ZXing QR decoding |
 | Hosting configuration | Gunicorn, Render staging |
 
-## Project status
+## Quick start
 
-The latest implementation is on [`feat/review-queue`](https://github.com/pranay730/Boiler-Bulletin/tree/feat/review-queue), where the current development work and documentation live. [Pull request #2](https://github.com/pranay730/Boiler-Bulletin/pull/2) targets `develop`. The default `main` branch is a portfolio overview until the application release is reviewed and merged.
+Python 3.13 is recommended to match the staging configuration.
 
-**[Browse the application source and quick start](https://github.com/pranay730/Boiler-Bulletin/tree/feat/review-queue)**
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+Set your own `SECRET_KEY` and `ADMIN_PASSWORD` in the local, git-ignored `.env` using newly generated values. For example, run `python -c 'import secrets; print(secrets.token_urlsafe(32))'` once for each value. Never commit those values. Then run:
+
+```sh
+flask --app app run
+```
+
+- Student feed: http://127.0.0.1:5000/
+- Editorial workspace: http://127.0.0.1:5000/admin
+
+Manual event entry and duplicate checks can be exercised without AI credentials. For optional AI extraction and flyer generation, configure the authorized provider credentials in `.env` or your deployment environment.
+
+## Try a fictional event
+
+```sh
+flask --app app import-events examples/mock-social-event.json
+```
+
+The fictional draft appears in the review queue, not the public feed. If necessary update the date to a future date, verify the details, approve it, attach a suitable flyer and publish. The student portal then displays the approved event.
 
 ## Documentation
 
-- [Local setup, examples and staging configuration](https://github.com/pranay730/Boiler-Bulletin/blob/feat/review-queue/docs/SETUP.md)
-- [Student submissions and editorial review](https://github.com/pranay730/Boiler-Bulletin/blob/feat/review-queue/docs/WORKFLOW.md)
-- [Instagram discovery and ingestion](https://github.com/pranay730/Boiler-Bulletin/blob/feat/review-queue/docs/INGESTION.md)
-- [Flyer extraction, QR decoding and duplicate detection](https://github.com/pranay730/Boiler-Bulletin/blob/feat/review-queue/docs/FLYER-REVIEW.md)
+- [Setup, data import examples and staging configuration](docs/SETUP.md)
+- [Student submissions and editorial workflow](docs/WORKFLOW.md)
+- [Instagram discovery and ingestion](docs/INGESTION.md)
+- [Multimodal flyer review](docs/FLYER-REVIEW.md)
 
-The repository includes a staging configuration and isolated tests. This overview does not claim a production launch, measured adoption, or verified live ingestion at scale.
+## Tests
+
+```sh
+python -m unittest -v
+```
+
+The test suite covers flyer extraction and event workflows. Live provider access depends on credentials, quotas and available public source content; a dry run may consume AI quota. Do not interpret the presence of tests as a claim of a verified production deployment.
+
+## Development status
+
+The integrated application is available on `main`. Ongoing feature development uses separate branches. The existing Render configuration still targets the staging service on `feat/review-queue`; deployment settings and the custom domain are managed separately. Before a public production launch, verify authentication, HTTPS, persistent storage, proxy handling and provider quotas.
