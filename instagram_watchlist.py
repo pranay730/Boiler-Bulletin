@@ -61,6 +61,12 @@ def initialize(connection):
         )
     """)
     connection.execute("""
+        CREATE TABLE IF NOT EXISTS instagram_event_accounts (
+            event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+            handle TEXT NOT NULL
+        )
+    """)
+    connection.execute("""
         CREATE TABLE IF NOT EXISTS instagram_discovery (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             next_offset INTEGER NOT NULL

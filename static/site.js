@@ -47,6 +47,14 @@ if (shareEvent) {
   });
 }
 
+const generateEventFlyer = document.querySelector("form[data-generate-event-flyer]");
+generateEventFlyer?.addEventListener("submit", () => {
+  const button = generateEventFlyer.querySelector("button");
+  button.disabled = true;
+  button.textContent = "Generating flyer…";
+  generateEventFlyer.querySelector("[role=status]").textContent = "Generating flyer. This may take a moment.";
+});
+
 function bindReviewSwipe(reviewCard) {
   if (!reviewCard) return;
   let swipeStart;
@@ -62,8 +70,8 @@ function bindReviewSwipe(reviewCard) {
     const dy = event.clientY - swipeStart.y;
     swipeStart = undefined;
     if (Math.abs(dx) < 80 || Math.abs(dx) < 2 * Math.abs(dy)) return;
-    const action = dx > 0 ? "publish" : "reject";
-    document.querySelector(`form[data-review-action="${action}"]`).requestSubmit();
+    const action = dx > 0 ? "approve" : "reject";
+    document.querySelector(`form[data-review-action="${action}"]`)?.requestSubmit();
   });
 }
 

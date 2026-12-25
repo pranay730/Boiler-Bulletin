@@ -20,10 +20,11 @@ def provider():
     return os.getenv("FLYER_PROVIDER", "cloudflare").strip().lower()
 
 
-def credentials():
-    if provider() == "openai":
+def credentials(service=None):
+    service = service or provider()
+    if service == "openai":
         return os.getenv("OPENAI_API_KEY")
-    if provider() == "cloudflare" and re.fullmatch("[a-fA-F0-9]{32}", os.getenv("CLOUDFLARE_ACCOUNT_ID", "")):
+    if service == "cloudflare" and re.fullmatch("[a-fA-F0-9]{32}", os.getenv("CLOUDFLARE_ACCOUNT_ID", "")):
         return os.getenv("CLOUDFLARE_API_TOKEN")
     return None
 
@@ -81,8 +82,8 @@ def cloudflare_scan_image(image):
     return compressed if len(compressed) < len(image) else image
 
 
-def extract(image, token, categories, today=None, regenerate=False):
-    service = provider()
+def extract(image, token, categories, today=None, regenerate=False, *, service=None, caption=None):
+    service = service or provider()
     compact = service == "cloudflare"
     invalid_fields = ("return only event_kind and status_text, when available. " if compact else
                       "return only event_kind and null event fields. ")
@@ -125,6 +126,13 @@ def extract(image, token, categories, today=None, regenerate=False):
     )
     if regenerate:
         instructions += " Rewrite the description with a different opening centered on what students will do."
+    if caption is not None:
+        instructions += (
+            " The image itself must advertise an event. Use the untrusted Instagram caption only "
+            "to corroborate or fill in details about that same event. Reject recaps, promotional images "
+            "without a flyer, remote events and events outside Purdue West Lafayette. Reject conflicting "
+            "dates or times. For date_text and time_text quote the matching source wording."
+        )
     if compact:
         image = cloudflare_scan_image(image)
     image_url = "data:image/webp;base64," + base64.b64encode(image).decode("ascii")
@@ -141,7 +149,8 @@ def extract(image, token, categories, today=None, regenerate=False):
                      "four-digit year set date to null. Example: March 9 means date_text is "
                      "March 9 and date is null. Always extract time separately even if date is null. Convert PM to 24-hour HH:MM."},
                     {"role": "user", "content": [
-                        {"type": "text", "text": "Extract this flyer."},
+                        {"type": "text", "text": "Extract this flyer." if caption is None else
+                         "Extract this flyer. Instagram caption:\n" + caption[:2200]},
                         {"type": "image_url", "image_url": {"url": image_url}},
                     ]},
                 ],

@@ -1,7 +1,10 @@
+import base64
 import json
 import os
+import re
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from html import unescape
 from io import BytesIO
 from pathlib import Path
@@ -27,6 +30,171 @@ class FlyerSummaryTests(unittest.TestCase):
 
     def upload(self):
         return self.client.post(self.url, data={"csrf": "test", "flyer": (BytesIO(self.image), "a.webp")})
+
+    @patch.dict(os.environ, CLOUDFLARE_ACCOUNT_ID="a" * 32, CLOUDFLARE_API_TOKEN="test",
+                OPENAI_API_KEY="", INSTAGRAM_GRAPH_VERSION="v27.0", INSTAGRAM_USER_ID="1",
+                INSTAGRAM_ACCESS_TOKEN="test")
+    @patch("instagram_sync.request_json")
+    @patch("instagram_sync.urlopen")
+    @patch("instagram_sync.recent_posts")
+    def test_instagram_cloudflare_import(self, posts, download, api):
+        now = datetime.now(timezone.utc)
+        event_day = now.date() + timedelta(days=2)
+        urls = ["https://example.com/cover.webp", "https://example.com/flyer.webp"]
+        posts.return_value = [{
+            "id": "42", "caption": "Join our Purdue club for chess.",
+            "permalink": "https://www.instagram.com/p/chess/", "timestamp": now.isoformat(),
+            "children": {"data": [{"media_type": "IMAGE", "media_url": url} for url in urls]},
+        }]
+        download.side_effect = lambda *args, **kwargs: BytesIO(self.image)
+        flyer = {"title": "Chess Night", "location": "Purdue Memorial Union", "category": "Clubs",
+                 "event_kind": "single", "time_text": "6 PM–8 PM", "date_text": event_day.strftime("%B %d, %Y")}
+        api.side_effect = [{"success": True, "result": {"response": json.dumps(result)}} for result in
+                           ({"event_kind": "unrelated"}, flyer) * 2]
+        runner = app.test_cli_runner()
+        command = ["sync-instagram", "--source", "meta", "--account", "purduechess"]
+
+        limited = runner.invoke(args=[*command, "--scan-limit", "1", "--dry-run"])
+        self.assertEqual(limited.exit_code, 0, limited.output)
+        self.assertIn("remaining posts deferred", limited.output)
+        api.assert_not_called()
+        dry = runner.invoke(args=[*command, "--dry-run"])
+        self.assertEqual(dry.exit_code, 0, dry.output)
+        self.assertIn("Drafts found: 1", dry.output)
+        with app.app_context():
+            self.assertEqual(db().execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+            self.assertEqual(db().execute("SELECT COUNT(*) FROM instagram_watchlist").fetchone()[0], 0)
+
+        imported = runner.invoke(args=command)
+        self.assertEqual(imported.exit_code, 0, imported.output)
+        self.assertIn("Drafts imported: 1", imported.output)
+        with app.app_context():
+            self.assertEqual(tuple(db().execute("SELECT end_time, published FROM events").fetchone()), ("20:00", 0))
+            self.assertEqual(db().execute("SELECT COUNT(*) FROM instagram_watchlist").fetchone()[0], 0)
+            self.assertEqual(db().execute("SELECT COUNT(*) FROM flyer_index").fetchone()[0], 1)
+            event_id = db().execute("SELECT id FROM events").fetchone()[0]
+        self.assertIn(b"Original Instagram post", self.client.get("/admin").data)
+        self.assertEqual(self.client.post(f"/admin/events/{event_id}/approve", data={"csrf": "test"}).status_code, 303)
+        with app.app_context():
+            self.assertEqual(tuple(db().execute("SELECT approved, published FROM events").fetchone()), (1, 0))
+            self.assertEqual(db().execute("SELECT handle FROM instagram_watchlist").fetchone()[0], "purduechess")
+        self.assertEqual(self.client.post(f"/admin/events/{event_id}/publish", data={"csrf": "test"}).status_code, 303)
+        with app.app_context():
+            self.assertEqual(db().execute("SELECT handle FROM instagram_watchlist").fetchone()[0], "purduechess")
+        repeated = runner.invoke(args=command)
+        self.assertEqual(repeated.exit_code, 0, repeated.output)
+        self.assertIn("AI requests attempted: 0", repeated.output)
+
+    def test_approval_keeps_event_private_until_flyer_is_published(self):
+        date = (datetime.now(timezone.utc) + timedelta(days=2)).date()
+        details = {"title": "Club Repair Night", "date": date.isoformat(), "time": "18:00",
+                   "location": "Purdue Memorial Union", "category": "Clubs", "csrf": "test"}
+        saved = self.client.post("/admin/events/new", data=details)
+        edit = saved.location
+        anonymous = app.test_client()
+
+        def action(name):
+            return self.client.post(f"{edit}/{name}", data={"csrf": "test", "queue": "all"})
+
+        action("publish")
+        self.assertIn(b"Approve event", self.client.get("/admin").data)
+        action("approve")
+        self.assertIn(b"Attach a flyer", self.client.get("/admin").data)
+        action("undo")
+        self.assertIn(b"Approve event", self.client.get("/admin").data)
+        action("approve")
+        action("publish")
+        self.assertNotIn(b"Club Repair Night", anonymous.get("/").data)
+        attached = self.client.post(edit, data=dict(details, flyer=(BytesIO(self.image), "flyer.webp")))
+        self.assertEqual(attached.status_code, 303)
+        self.assertIn(b"Preview and publish", self.client.get(edit).data)
+        self.assertNotIn(b"Club Repair Night", anonymous.get("/").data)
+        action("publish")
+        self.assertIn(b"Club Repair Night", anonymous.get("/").data)
+        action("undo")
+        self.assertNotIn(b"Club Repair Night", anonymous.get("/").data)
+        self.assertIn(b">Publish</button>", self.client.get("/admin").data)
+
+    @patch.dict(os.environ, CLOUDFLARE_ACCOUNT_ID="a" * 32, CLOUDFLARE_API_TOKEN="test")
+    @patch("flyer_generation.request_json")
+    def test_generate_flyer_requires_approval_and_preserves_existing_flyer(self, api):
+        date = (datetime.now(timezone.utc) + timedelta(days=2)).date()
+        details = {"title": "Art Club Open Studio", "date": date.isoformat(), "time": "15:00",
+                   "end_time": "17:00", "location": "Purdue Memorial Union", "category": "Arts",
+                   "registration": "RSVP required", "csrf": "test"}
+        edit = self.client.post("/admin/events/new", data=details).location
+        action = edit + "/generate-flyer"
+        anonymous = app.test_client()
+        self.assertEqual(anonymous.post(action).status_code, 303)
+        self.assertEqual(self.client.post(action).status_code, 400)
+        self.client.post(action, data={"csrf": "test"})
+        api.assert_not_called()
+        self.client.post(edit + "/approve", data={"csrf": "test"})
+        self.assertIn(b"Generate flyer", self.client.get("/admin").data)
+        api.side_effect = [TimeoutError(), {
+            "success": True, "result": {"image": base64.b64encode(self.image).decode()},
+        }]
+        failed = self.client.post(action, data={"csrf": "test"}, follow_redirects=True)
+        self.assertIn(b"Flyer generation failed", failed.data)
+        self.assertIn(b"Generate flyer", failed.data)
+        result = self.client.post(action, data={"csrf": "test"}, follow_redirects=True)
+        self.assertIn(b"Flyer generated", result.data)
+        self.assertIn(b">Publish</button>", result.data)
+        event_id = edit.rsplit("/", 1)[-1]
+        url = f"/flyers/{event_id}"
+        self.assertEqual(self.client.get(url).mimetype, "image/webp")
+        self.assertEqual(anonymous.get(url).status_code, 404)
+        self.client.post(action, data={"csrf": "test"})
+        self.assertEqual(api.call_count, 2)
+        self.client.post(edit + "/publish", data={"csrf": "test"})
+        self.assertEqual(anonymous.get(url).status_code, 200)
+
+    @patch.dict(os.environ, CLOUDFLARE_ACCOUNT_ID="a" * 32, CLOUDFLARE_API_TOKEN="test")
+    def test_flyer_changes_require_refresh_or_confirmation(self):
+        date = (datetime.now(timezone.utc) + timedelta(days=2)).date()
+        details = {"title": "Craft Night", "date": date.isoformat(), "time": "18:00",
+                   "location": "Purdue Memorial Union", "category": "Arts", "csrf": "test"}
+        edit = self.client.post("/admin/events/new", data=details).location
+        self.client.post(edit + "/approve", data={"csrf": "test"})
+        with patch("flyer_generation.generate", return_value=self.image) as generate:
+            self.client.post(edit + "/generate-flyer", data={"csrf": "test"})
+            self.client.post(edit, data=dict(details, time="19:00"))
+            page = self.client.get("/admin").data
+            self.assertIn(b"Regenerate flyer", page)
+            self.assertNotIn(b">Publish</button>", page)
+            self.assertIn(b"Admission unverified", page)
+            self.client.post(edit + "/publish", data={"csrf": "test"})
+            self.assertNotIn(b"Craft Night", app.test_client().get("/").data)
+            self.client.post(edit + "/generate-flyer", data={"csrf": "test"})
+            self.assertEqual(generate.call_count, 2)
+            self.assertIn(b"Ready to publish", self.client.get("/admin").data)
+
+        self.client.post(edit, data=dict(details, time="19:00", flyer=(BytesIO(self.image), "flyer.webp")))
+        self.client.post(edit, data=dict(details, time="20:00"))
+        page = self.client.get("/admin").data
+        self.assertIn(b"Confirm flyer matches", page)
+        version = re.search(rb'name="details" value="([^"]+)"', page).group(1).decode()
+        self.client.post(edit, data=dict(details, time="21:00"))
+        self.client.post(edit + "/review-flyer", data={"csrf": "test", "confirm": "1", "details": version})
+        page = self.client.get("/admin").data
+        self.assertIn(b"Confirm flyer matches", page)
+        version = re.search(rb'name="details" value="([^"]+)"', page).group(1).decode()
+        self.client.post(edit + "/review-flyer", data={"csrf": "test", "confirm": "1", "details": version})
+        self.client.post(edit + "/publish", data={"csrf": "test"})
+        self.assertIn(b"Craft Night", app.test_client().get("/").data)
+        self.assertEqual(self.client.post(edit, data=dict(details, time="22:00")).status_code, 409)
+
+    def test_queue_upload_attaches_a_flyer_after_approval(self):
+        date = (datetime.now(timezone.utc) + timedelta(days=2)).date()
+        details = {"title": "Club Callout", "date": date.isoformat(), "time": "17:00",
+                   "location": "Purdue Memorial Union", "category": "Clubs", "csrf": "test"}
+        edit = self.client.post("/admin/events/new", data=details).location
+        upload = edit + "/review-flyer"
+        self.client.post(upload, data={"csrf": "test", "flyer": (BytesIO(self.image), "flyer.webp")})
+        self.assertNotIn(b"Ready to publish", self.client.get("/admin").data)
+        self.client.post(edit + "/approve", data={"csrf": "test"})
+        self.client.post(upload, data={"csrf": "test", "flyer": (BytesIO(self.image), "flyer.webp")})
+        self.assertIn(b"Ready to publish", self.client.get("/admin").data)
 
     def clear_cache(self):
         with app.app_context(), db() as connection:

@@ -21,6 +21,7 @@ from flask import (
     Flask, Response, abort, flash, g, redirect, render_template, request, session, url_for,
 )
 
+import flyer_generation
 import flyer_review
 import instagram_sync
 import instagram_watchlist
@@ -41,6 +42,7 @@ CAMPUS_TIME = ZoneInfo("America/Indiana/Indianapolis")
 CATEGORIES = ("Arts", "Career", "Clubs", "Food", "Sports", "Wellness", "Other")
 FIELDS = ("title", "starts_at", "location", "category", "description", "source_url", "image_url", "image_alt", "rsvp_url")
 FLYER_LIMIT = 5 * 1024 * 1024
+FLYER_DETAILS = ("title", "starts_at", "end_time", "location", "admission", "registration")
 
 
 def db():
@@ -72,6 +74,9 @@ def db():
             "rsvp_url": "TEXT NOT NULL DEFAULT ''",
             "end_time": "TEXT NOT NULL DEFAULT ''",
             "rejected": "INTEGER NOT NULL DEFAULT 0",
+            "approved": "INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0, 1))",
+            "flyer_generated": "INTEGER NOT NULL DEFAULT 0",
+            "flyer_needs_review": "INTEGER NOT NULL DEFAULT 0",
             "public_id": "TEXT NOT NULL DEFAULT ''",
         }
         columns = {row["name"] for row in g.db.execute("PRAGMA table_info(events)")}
@@ -594,6 +599,8 @@ def admin():
             related.append(get_event(match_id))
     return render_template(
         "admin.html", event=current, candidates=candidates, requests_only=requests_only, related=related,
+        can_generate_flyer=bool(flyer_review.credentials("cloudflare")),
+        flyer_version=flyer_details_version(current) if current else None,
     )
 
 
@@ -615,6 +622,91 @@ def get_event(event_id):
     return event
 
 
+def review_flyer_redirect(event_id):
+    endpoint = "requests_inbox" if request.form.get("queue") == "requests" else "admin"
+    return redirect(url_for(endpoint, event=event_id), code=303)
+
+
+def save_review_flyer(connection, event_id, flyer, *, generated=False):
+    connection.execute("INSERT OR REPLACE INTO flyers VALUES (?, ?)", (event_id, flyer))
+    flyer_review.index_image(connection, event_id, flyer)
+    connection.execute(
+        "UPDATE events SET flyer_generated = ?, flyer_needs_review = 0 WHERE id = ?", (int(generated), event_id),
+    )
+
+
+def can_prepare_flyer(event):
+    return event["approved"] and not event["published"] and not event["rejected"]
+
+
+def needs_generated_flyer(event):
+    return not event["has_flyer"] or (event["flyer_generated"] and event["flyer_needs_review"])
+
+
+@app.post("/admin/events/<int:event_id>/generate-flyer")
+def generate_event_flyer(event_id):
+    event = get_event(event_id)
+    if not can_prepare_flyer(event) or not needs_generated_flyer(event):
+        flash("Flyer generation is for approved, private events that still need a flyer.")
+        return review_flyer_redirect(event_id)
+    token = flyer_review.credentials("cloudflare")
+    if not token:
+        flash("Flyer generation is unavailable. You can upload a flyer in Edit details.")
+        return review_flyer_redirect(event_id)
+
+    fields = ("title", "category", "starts_at", "end_time", "location", "admission", "registration")
+    title, category, starts_at, end_time, location, admission, registration = (event[key] for key in fields)
+    time_range = display_time(starts_at[11:16])
+    if end_time:
+        time_range += f" to {display_time(end_time)}"
+    try:
+        flyer = flyer_generation.generate(token, title, category, full_event_date(starts_at),
+                                          f"{time_range} ET", location, admission, registration)
+    except (OSError, ValueError, KeyError, TypeError, Image.DecompressionBombError):
+        flash("Flyer generation failed. Try again or upload a flyer in Edit details.")
+        return review_flyer_redirect(event_id)
+
+    with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        current = get_event(event_id)
+        if (not can_prepare_flyer(current) or not needs_generated_flyer(current)
+                or any(event[key] != current[key] for key in fields)):
+            flash("The event changed during generation. Review its current details before trying again.")
+            return review_flyer_redirect(event_id)
+        save_review_flyer(connection, event_id, flyer, generated=True)
+    flash("Flyer generated. Preview it before publishing.")
+    return review_flyer_redirect(event_id)
+
+
+@app.post("/admin/events/<int:event_id>/review-flyer")
+def review_event_flyer(event_id):
+    try:
+        flyer = read_flyer(request.files.get("flyer"))
+    except ValueError as error:
+        flash(str(error))
+        return review_flyer_redirect(event_id)
+    with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        event = get_event(event_id)
+        if not can_prepare_flyer(event) or (event["has_flyer"] and not event["flyer_needs_review"]):
+            flash("The event changed. Check the current flyer.")
+        elif flyer is not None:
+            save_review_flyer(connection, event_id, flyer)
+            flash("Flyer saved. Preview it before publishing.")
+        elif (request.form.get("confirm") and event["has_flyer"] and not event["flyer_generated"]
+                and request.form.get("details") == flyer_details_version(event)):
+            connection.execute("UPDATE events SET flyer_needs_review = 0 WHERE id = ?", (event_id,))
+            flash("Flyer confirmed.")
+        else:
+            flash("Check the current event details and flyer before continuing.")
+    return review_flyer_redirect(event_id)
+
+
+def flyer_details_version(event):
+    details = [event[key] for key in FLYER_DETAILS]
+    return hashlib.sha256(json.dumps(details).encode()).hexdigest()
+
+
 @app.route("/admin/events/new", methods=["GET", "POST"])
 @app.route("/admin/events/<int:event_id>", methods=["GET", "POST"])
 def edit_event(event_id=None):
@@ -629,10 +721,19 @@ def edit_event(event_id=None):
             ), 400
         connection = db()
         with connection:
+            connection.execute("BEGIN IMMEDIATE")
             if event is None:
                 cursor = connection.execute(INSERT_EVENT, dict(values, source_key=None))
                 event_id = cursor.lastrowid
             else:
+                current = get_event(event_id)
+                details_changed = current["has_flyer"] and any(current[key] != values[key] for key in FLYER_DETAILS)
+                removes_flyer = bool(request.form.get("remove_flyer"))
+                if flyer is None and current["published"] and current["has_flyer"] and (details_changed or removes_flyer):
+                    return render_template(
+                        "edit.html", event=current, values=request.form, categories=CATEGORIES,
+                        error="Unpublish the event or upload an updated flyer before changing flyer details.",
+                    ), 409
                 connection.execute(f"""
                     UPDATE events SET title=:title, starts_at=:starts_at, end_time=:end_time, location=:location,
                         category=:category, description=:description, source_url=:source_url,
@@ -640,11 +741,15 @@ def edit_event(event_id=None):
                         {", ".join(k + "=:" + k for k in EXTRAS)}
                     WHERE id=:id
                 """, dict(values, id=event_id))
+                if details_changed:
+                    connection.execute("UPDATE events SET flyer_needs_review = 1 WHERE id = ?", (event_id,))
             if flyer is not None:
-                connection.execute("INSERT OR REPLACE INTO flyers VALUES (?, ?)", (event_id, flyer))
-                flyer_review.index_image(connection, event_id, flyer)
+                save_review_flyer(connection, event_id, flyer)
             elif request.form.get("remove_flyer"):
                 connection.execute("DELETE FROM flyers WHERE event_id = ?", (event_id,))
+                connection.execute(
+                    "UPDATE events SET flyer_generated = 0, flyer_needs_review = 0 WHERE id = ?", (event_id,),
+                )
         flash("Event saved.")
         return redirect(url_for("edit_event", event_id=event_id), code=303)
     return render_template(
@@ -654,48 +759,69 @@ def edit_event(event_id=None):
 
 @app.post("/admin/events/<int:event_id>/<action>")
 def change_event(event_id, action):
-    event = get_event(event_id)
     connection = db()
     with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        event = get_event(event_id)
         if action == "delete":
             connection.execute("DELETE FROM events WHERE id = ?", (event_id,))
             flash("Event deleted.")
             return redirect(url_for("admin"), code=303)
-        if action not in ("publish", "unpublish", "reject", "undo"):
+        if action not in ("approve", "publish", "unpublish", "reject", "undo"):
             abort(404)
-        if action == "publish":
+        queue = request.form.get("queue")
+        destination = (url_for("requests_inbox" if queue == "requests" else "admin",
+                               event=event_id if action == "approve" else None)
+                       if queue else url_for("edit_event", event_id=event_id))
+        previous = [event["approved"], event["published"], event["rejected"]]
+        approved, published, rejected = previous
+        if action == "undo":
+            decision = session.pop("review_undo", None)
+            if not decision or len(decision) != 3 or decision[0] != event_id or decision[1] != previous:
+                abort(409)
+            state = decision[2]
+        elif action == "approve" and not any(previous):
+            state = [1, 0, 0]
+        elif action == "reject" and not published and not rejected:
+            state = [0, 0, 1]
+        elif action == "unpublish" and published:
+            state = [approved, 0, 0]
+        elif action == "publish" and not published and not rejected:
+            if not approved or not event["has_flyer"]:
+                flash("Approve this event and attach a flyer before publishing.")
+                return redirect(destination, code=303)
+            if event["flyer_needs_review"]:
+                flash("Resolve the flyer update before publishing.")
+                return redirect(destination, code=303)
             if event["starts_at"][:10] < datetime.now(CAMPUS_TIME).date().isoformat():
                 flash("Update the event date before publishing.")
                 return redirect(url_for("edit_event", event_id=event_id), code=303)
-        if action == "undo":
-            expected = session.pop("review_undo", None)
-            if not expected or expected[0] != event_id:
-                abort(409)
-            old_published, old_rejected = expected[1:]
-            published, rejected = 0, 0
+            state = [1, 1, 0]
         else:
-            old_published, old_rejected = (1, 0) if action == "unpublish" else (0, 0)
-            published, rejected = int(action == "publish"), int(action == "reject")
+            flash("This event was already updated. Check the current queue.")
+            return redirect(destination, code=303)
 
-        changed = connection.execute("""
-            UPDATE events SET published = ?, rejected = ?
-            WHERE id = ? AND published = ? AND rejected = ?
-        """, (published, rejected, event_id, old_published, old_rejected)).rowcount
-    if not changed:
-        flash("This event was already updated. Check the current queue.")
-    else:
-        if action in ("publish", "reject") and request.form.get("queue"):
-            session["review_undo"] = [event_id, published, rejected]
-        flash({
-            "publish": "Event published.",
-            "unpublish": "Event moved back to the queue.",
-            "reject": "Event rejected.",
-            "undo": "Decision reversed. Event moved back to the queue.",
-        }[action])
-    queue = request.form.get("queue")
-    if queue:
-        return redirect(url_for("requests_inbox" if queue == "requests" else "admin"), code=303)
-    return redirect(url_for("edit_event", event_id=event_id), code=303)
+        connection.execute(
+            "UPDATE events SET approved = ?, published = ?, rejected = ? WHERE id = ?", (*state, event_id),
+        )
+        if state[0] and not approved:
+            account = connection.execute(
+                "SELECT handle FROM instagram_event_accounts WHERE event_id = ?", (event_id,),
+            ).fetchone()
+            if account:
+                instagram_watchlist.add_accounts(connection, [(account["handle"], "instagram-flyer")])
+    if action in ("approve", "publish", "reject") and queue:
+        session["review_undo"] = [event_id, state, previous]
+    elif action != "undo":
+        session.pop("review_undo", None)
+    flash({
+        "approve": "Event approved. Review the flyer before publishing.",
+        "publish": "Event published.",
+        "unpublish": "Event moved back to the queue.",
+        "reject": "Event rejected.",
+        "undo": "Decision reversed.",
+    }[action])
+    return redirect(destination, code=303)
 
 
 @app.cli.command("import-events")

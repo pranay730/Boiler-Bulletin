@@ -16,7 +16,7 @@ export ADMIN_PASSWORD='paste the generated password here'
 flask --app app run
 ```
 
-Open http://127.0.0.1:5000 for the student feed and http://127.0.0.1:5000/admin for the event desk. To try the full workflow, sign in, create a future event, save it as a draft, then publish the saved event. The SQLite file is created under `instance/`. Set `EVENT_DB` to use another file.
+Open http://127.0.0.1:5000 for the student feed and http://127.0.0.1:5000/admin for the event desk. To try the full workflow, sign in, create a future event, save it as a draft, approve it, and attach a flyer. Preview it in the review queue and select **Publish**. The SQLite file is created under `instance/`. Set `EVENT_DB` to use another file.
 
 ## Import drafts
 
@@ -54,8 +54,8 @@ Feature branches target `develop`. The release PR targets `main` once the integr
 
 With the app configured, run `flask --app app import-events examples/mock-social-event.json`.
 The fixture simulates a normalized Instagram result. Open the event desk and find
-**[Demo] Study Break and Board Games** under **Drafts to review**. Verify the public
-feed omits it, then select **Publish saved event** and search the student feed for
+**[Demo] Study Break and Board Games** in the review queue. Verify the public feed omits it, then approve it, attach
+a flyer, and select **Publish**. Search the student feed for
 **Study Break**. The listing uses the same HTML card as manually entered events.
 The event is fictional. If its date has passed, set a future date in the editor
 before publishing. Use **Unpublish** to return the event to the review queue.
@@ -77,11 +77,25 @@ enable submissions.
 
 The curator signs in at `/admin`. **Review queue** includes student submissions,
 imports, and manual drafts. **Requests inbox** shows only student submissions.
-On a touchscreen, swipe right on the card to approve and publish or left to
+On a touchscreen, swipe right on an unreviewed card to approve or left to
 reject. The same actions are available as buttons. **Skip** leaves the event
 pending, and **Undo last decision** returns the most recently decided event to
 the queue. **Published** lists events the curator can update or unpublish.
 Uploaded flyers are visible only to the curator until the event is published.
+
+For the launch batch, the curator reviews the event details and confirms free
+admission before commissioning a flyer. Use the organizer's flyer when supplied.
+For an approved listing without one, generate an unbranded flyer, preview it
+with the verified event details, and select **Publish** once the flyer is ready.
+**Approve event** keeps it private in the queue. Publishing requires a saved
+flyer, and a curator must unpublish an event before removing its flyer.
+Select **Generate flyer** on the approved event to create and attach one.
+The button uses the existing Cloudflare Workers AI credentials for artwork.
+The app renders the saved event details as text on top of the artwork.
+If those details change, use **Regenerate flyer** for a generated flyer or
+**Confirm flyer matches** after checking an uploaded flyer. You can also
+replace the flyer directly in the review queue. **Publish** becomes available
+when the current flyer is ready.
 
 ## Discover Instagram accounts and import drafts
 
@@ -103,8 +117,7 @@ Instagram link or labeled username may need to be added by a student or curator.
 
 The default sync source is Instaloader, which needs Python 3.10 or newer.
 It is installed by `requirements.txt` on supported Python versions and checks
-public posts without logging in. Use a probe to check coverage
-without an OpenAI key.
+public posts without logging in. Use a probe to check coverage without AI credentials.
 
 ```sh
 flask --app app sync-instagram --probe --account psubevents --limit 5
@@ -115,11 +128,18 @@ flask --app app sync-instagram
 Sync rotates through the least recently checked accounts in batches of 10
 (`--account-limit`). Repeat `--account` to check specific profiles.
 The importer considers posts from the past 14 days by default, skips processed
-post IDs, and creates unpublished drafts for curator review. Set
-`OPENAI_API_KEY` to extract events from captions and available images.
-`INSTAGRAM_EXTRACTION_MODEL` defaults to `gpt-4.1-mini`. A dry run makes
-API calls and prints candidates without creating drafts or advancing the
-watchlist. A probe makes no extraction calls.
+post IDs, and creates unpublished drafts for curator review. It checks image
+slides in supported carousels, attaches the identified flyer, and keeps an
+explicit end time when available. When a curator approves a draft with a flyer
+from an account scan, the account joins the watchlist for future scans. Cloudflare
+Workers AI is the default extractor and uses `CLOUDFLARE_ACCOUNT_ID` and
+`CLOUDFLARE_API_TOKEN`, the same credentials as the upload scanner. It checks
+up to three images per post and uses the caption as context.
+`--scan-limit` caps AI requests per run (10 by default). Start with a small
+batch using `sync-instagram --dry-run --scan-limit 5`. A dry run makes AI
+calls and prints candidates without creating drafts or advancing the watchlist.
+Use `--extractor openai` to use `OPENAI_API_KEY` and optionally set
+`INSTAGRAM_EXTRACTION_MODEL` (default `gpt-4.1-mini`).
 
 Meta Business Discovery is available with `--source meta`. Set
 `INSTAGRAM_GRAPH_VERSION`, `INSTAGRAM_USER_ID`, and
@@ -129,9 +149,8 @@ Use the same `EVENT_DB` for the web app, discovery, and sync.
 The local macOS pilot runs at 9 a.m. local time. It checks another 25 directory
 listings and up to eight posts apiece from `psubevents` and `purduesao`. The
 log is `instance/instagram-pilot.log`. BoilerLink profiles that temporarily
-fail are queued for bounded retries while the scan advances. With no
-`OPENAI_API_KEY`, the pilot runs in probe mode. To enable draft imports, set
-the key in the project's git-ignored `.env` or in the job's environment.
+fail are queued for bounded retries while the scan advances. The local pilot
+launcher needs to pass the matching extractor option if it uses OpenAI credentials.
 
 
 Incoming Instagram DMs require a separate authorized Meta Messaging connection.
@@ -153,8 +172,8 @@ database changes. The starter accounts returned profile pages with no public
 post links in our check. Three direct Purdue post URLs also returned no usable
 post metadata. Instaloader is the default for watchlist syncs.
 
-For a readable post, replace `--probe` with `--dry-run` and set
-`OPENAI_API_KEY` to preview candidate events. Scrapling reads public HTML
+For a readable post, replace `--probe` with `--dry-run` and configure the
+extractor credentials to preview candidate events. Scrapling reads public HTML
 metadata, which can differ from the full caption or carousel that Meta returns.
 
 ## Review a flyer in the event desk

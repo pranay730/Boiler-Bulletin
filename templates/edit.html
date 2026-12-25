@@ -3,10 +3,10 @@
 {% block title %}{{ 'Edit event' if event else 'New event' }} · Boiler Bulletin{% endblock %}
 {% block content %}
 <section class="wrap content workspace">
-  <a class="admin-back" href="{{ url_for('admin') }}">Back to review queue</a>
+  <a class="admin-back" href="{{ url_for('admin', event=event.id if event else none) }}">Back to review queue</a>
   <div class="workspace-heading">
     <h1>{{ 'Edit event' if event else 'New event' }}</h1>
-    {% if event %}<p>{{ "Published" if event.published else ("Rejected" if event.rejected else "Draft") }} · {{ "Student request" if (event.source_key or "").startswith("student:") else ("Imported" if event.source_key else "Manual") }}</p>{% endif %}
+    {% if event %}<p>{{ "Published" if event.published else "Rejected" if event.rejected else "Approved" if event.approved else "Draft" }} · {{ "Student request" if (event.source_key or "").startswith("student:") else ("Imported" if event.source_key else "Manual") }}</p>{% endif %}
   </div>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   <form class="admin-edit-form" method="post" enctype="multipart/form-data">
@@ -44,11 +44,17 @@
   </form>
   {% if event %}
     <div class="actions admin-event-actions">
-      {% if not event.rejected %}
-      <form method="post" action="{{ url_for('change_event', event_id=event.id, action='unpublish' if event.published else 'publish') }}">
+      {% if event.published or (not event.rejected and not event.approved) %}
+      <form method="post" action="{{ url_for('change_event', event_id=event.id, action='unpublish' if event.published else 'approve') }}">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <button>{{ "Unpublish" if event.published else "Publish saved event" }}</button>
+        <button>{{ "Unpublish" if event.published else "Approve event" }}</button>
       </form>
+      {% elif event.approved %}
+        {% if event.has_flyer and not event.flyer_needs_review %}
+          <a href="{{ url_for('admin', event=event.id) }}">Preview and publish</a>
+        {% else %}
+          <a href="{{ url_for('admin', event=event.id) }}">Prepare flyer in review queue</a>
+        {% endif %}
       {% endif %}
       <form method="post" data-confirm="Delete this event permanently?" action="{{ url_for('change_event', event_id=event.id, action='delete') }}">
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
