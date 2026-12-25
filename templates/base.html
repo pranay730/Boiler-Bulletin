@@ -4,23 +4,23 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Boiler Bulletin{% endblock %}</title>
+  {% block head %}{% endblock %}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600&display=swap">
   <link rel="stylesheet" href="{{ url_for('static', filename='site.css') }}">
   <script defer src="{{ url_for('static', filename='site.js') }}"></script>
 </head>
-<body>
+<body class="{% block body_class %}student-portal{% endblock %}">
   <header class="site-header">
     <div class="wrap nav">
       <a class="brand" href="{{ url_for('index') }}"><span aria-hidden="true">BB</span> Boiler Bulletin</a>
-      <nav aria-label="Main navigation">
-        <a href="{{ url_for('index') }}">Events</a>
-        <a href="{{ url_for('admin') }}">Admin</a>
-        {% if session.admin %}
-          <form method="post" action="{{ url_for('logout') }}">
-            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-            <button class="text-button">Sign out</button>
-          </form>
-        {% endif %}
+      {% block navigation %}
+      <nav aria-label="Student navigation">
+        <a href="{{ url_for('index') }}" {% if request.endpoint == "index" %}aria-current="page"{% endif %}>Explore</a>
+        <a class="nav-cta" href="{{ url_for('submit_event') }}" {% if request.endpoint == "submit_event" %}aria-current="page"{% endif %}>Submit an event</a>
       </nav>
+      {% endblock %}
     </div>
   </header>
   <main>

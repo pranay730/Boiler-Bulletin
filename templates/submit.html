@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "event-fields.html" import details, flyer %}
+{% block title %}Submit an event · Boiler Bulletin{% endblock %}
+{% block content %}
+<section class="submit-hero">
+  <div class="wrap submit-width">
+    <h1>Submit an event</h1>
+    <p>Share what’s happening at Purdue.</p>
+  </div>
+</section>
+<div class="wrap content submit-width">
+  <form method="post" class="submit-form" enctype="multipart/form-data" data-start-open="{{ 1 if error or values else 0 }}">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    {% if error %}<p class="error submit-error" role="alert">{{ error }}</p>{% endif %}
+    <section class="card stack upload-card" aria-labelledby="flyer-heading" data-flyer-upload>
+      <h2 id="flyer-heading">Have a flyer?</h2>
+      <p>{% if flyer_service %}Upload it and we’ll fill in the event details for you.{% else %}Autofill is offline. You can still attach a flyer and enter the details.{% endif %}</p>
+      {{ flyer(true) }}
+      <div class="selected-flyer" data-selected-flyer hidden>
+        <img data-flyer-preview alt="Selected flyer" hidden>
+        <div class="selected-flyer-info">
+          <strong data-flyer-name></strong>
+          <div class="flyer-controls">
+            <button type="button" class="text-button" data-replace-flyer>Replace</button>
+            <button type="button" class="text-button" data-remove-flyer>Remove</button>
+          </div>
+        </div>
+      </div>
+      <div class="stack scan-status" data-enabled="{{ 1 if flyer_service else 0 }}" data-summary-url="{{ url_for('student_scan') }}">
+        <p role="status" data-result></p>
+        <div data-suggestions></div>
+        <button type="button" class="secondary" data-generate hidden>Retry autofill</button>
+      </div>
+      <button type="button" class="secondary manual-entry" data-manual-entry hidden>Enter details manually</button>
+    </section>
+    <section class="card stack student-details" aria-labelledby="details-heading" data-student-details>
+      <h2 id="details-heading">Event details</h2>
+      <p class="field-note">Check the essentials before submitting.</p>
+      <div role="status" data-duplicates="{{ url_for('public_duplicates') }}"></div>
+      {{ details(values, categories, true) }}
+    </section>
+    <div class="submit-actions" data-student-actions>
+      <p>Your event will be reviewed before it appears on Boiler Bulletin.</p>
+      <div class="submit-buttons">
+        <button type="button" class="secondary" data-preview="{{ url_for('card_preview') }}">Preview</button>
+        <button type="submit" data-submit-event>Submit event</button>
+      </div>
+      <dialog class="preview-dialog" aria-label="Event preview">
+        <button type="button" class="text-button" data-close>Back to editing</button>
+        <div class="discovery-grid" data-card></div>
+        <button type="submit" data-submit-event data-preview-submit hidden>Submit event</button>
+      </dialog>
+    </div>
+  </form>
+</div>
+{% endblock %}

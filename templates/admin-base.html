@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block body_class %}admin-portal{% endblock %}
+{% block navigation %}
+<nav aria-label="Admin navigation">
+  {% if session.admin %}
+    <a href="{{ url_for('admin') }}" {% if request.endpoint == "admin" %}aria-current="page"{% endif %}>Review queue</a>
+    <a href="{{ url_for('requests_inbox') }}" {% if request.endpoint == "requests_inbox" %}aria-current="page"{% endif %}>Requests inbox</a>
+    <a href="{{ url_for('published_events') }}" {% if request.endpoint == "published_events" %}aria-current="page"{% endif %}>Published</a>
+    <a href="{{ url_for('edit_event') }}" {% if request.endpoint == "edit_event" %}aria-current="page"{% endif %}>Manual entry</a>
+    <form method="post" action="{{ url_for('logout') }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <button class="text-button">Sign out</button>
+    </form>
+  {% else %}
+    <a href="{{ url_for('index') }}">Student portal</a>
+  {% endif %}
+</nav>
+{% endblock %}

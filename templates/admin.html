@@ -1,24 +1,129 @@
-{% extends "base.html" %}
-{% block title %}Event desk · Boiler Bulletin{% endblock %}
+{% extends "admin-base.html" %}
+{% block title %}Review events · Boiler Bulletin{% endblock %}
 {% block content %}
-<section class="wrap content">
-  <div class="section-title">
-    <h1>Event desk</h1>
-    <a class="button" href="{{ url_for('edit_event') }}">New event</a>
-  </div>
-  {% for status, heading in [(0, "Drafts to review"), (1, "Published events")] %}
-    <h2>{{ heading }}</h2>
-    <div class="queue">
-      {% for event in events if event.published == status %}
-        <article class="card queue-row">
-          <div><h3>{{ event.title }}</h3><p>{{ event.starts_at | campus_date }} ET · {{ event.location }}</p>
-          <p>{{ "Imported" if event.source_key else "Manual" }} · {{ event.category }}</p></div>
-          <a href="{{ url_for('edit_event', event_id=event.id) }}">Review<span class="sr-only"> {{ event.title }}</span></a>
-        </article>
-      {% else %}
-        <p>No {{ "drafts" if status == 0 else "published events" }}.</p>
-      {% endfor %}
+{% set endpoint = 'requests_inbox' if requests_only else 'admin' %}
+{% set queue = 'requests' if requests_only else 'all' %}
+{% macro review_status(event) -%}
+  {{ "Needs review" if not event.approved else
+     ("Flyer needs refresh" if event.flyer_generated else "Flyer needs a check") if event.flyer_needs_review else
+     "Ready to publish" if event.has_flyer else "Approved · needs flyer" }}
+{%- endmacro %}
+<section class="wrap content workspace" data-live-events aria-labelledby="workspace-title">
+  <div class="workspace-heading section-title">
+    <div>
+      <h1 id="workspace-title">{{ "Requests inbox" if requests_only else "Review queue" }}</h1>
+      <p>{{ candidates|length }} pending</p>
     </div>
-  {% endfor %}
+    {% if session.review_undo %}
+      <form method="post" action="{{ url_for('change_event', event_id=session.review_undo[0], action='undo') }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="queue" value="{{ queue }}">
+        <button class="secondary">Undo last decision</button>
+      </form>
+    {% endif %}
+  </div>
+  {% if candidates %}
+    <div class="review-layout">
+      <nav class="card candidate-panel" aria-label="Pending events">
+        <ul>
+          {% for candidate in candidates %}
+            <li><a href="{{ url_for(endpoint, event=candidate.id) }}" {% if event and event.id == candidate.id %}aria-current="page"{% endif %}>
+              <strong>{{ candidate.title }}</strong>
+              <small>{{ review_status(candidate) }} · {{ candidate.starts_at | campus_date }}</small>
+            </a></li>
+          {% endfor %}
+        </ul>
+      </nav>
+      {% if event %}
+        <div class="review-detail">
+          <div class="review-toolbar">
+            <h2>Student preview</h2>
+            {% if event.source_url %}
+              <a href="{{ event.source_url }}" target="_blank" rel="noopener">{{ "Original Instagram post" if (event.source_key or "").startswith("instagram:") else "Event source" }}</a>
+            {% endif %}
+            <a href="{{ url_for('edit_event', event_id=event.id) }}">Edit details</a>
+          </div>
+          <p class="review-status"><strong>{{ review_status(event) }}</strong> · {{ "Admission: " ~ event.admission if event.admission else "Admission unverified" }}</p>
+          {% if related %}
+            <details class="similar-events">
+              <summary>Compare {{ related|length }} possible duplicate{{ "s" if related|length != 1 }}</summary>
+              {% for other in related %}
+                <div class="compare-pair">
+                  {% for candidate in [event, other] %}
+                    <div>
+                      <a href="{{ url_for('edit_event', event_id=candidate.id) }}" target="_blank" rel="noopener">
+                        {{ "Current" if loop.first else ("Rejected" if candidate.rejected else "Published" if candidate.published else "Draft") }}
+                      </a>
+                      {% with event=candidate %}{% include "event-card.html" %}{% endwith %}
+                    </div>
+                  {% endfor %}
+                </div>
+              {% endfor %}
+            </details>
+          {% endif %}
+          <div class="review-swipe" {% if not event.approved %}data-review-card{% endif %}>
+            {% include "event-card.html" %}
+          </div>
+          {% if event.approved and event.flyer_needs_review %}
+            <p>The event details changed. {{ "Refresh or replace the flyer before publishing." if event.flyer_generated else "Compare the flyer with the updated details before confirming it." }}</p>
+          {% endif %}
+          <div class="actions review-actions">
+            {% if event.approved and (not event.has_flyer or (event.flyer_generated and event.flyer_needs_review)) and can_generate_flyer %}
+              <form method="post" data-generate-event-flyer action="{{ url_for('generate_event_flyer', event_id=event.id) }}">
+                <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                <input type="hidden" name="queue" value="{{ queue }}">
+                <button>{{ "Regenerate flyer" if event.has_flyer else "Generate flyer" }}</button>
+                <span class="sr-only" role="status"></span>
+              </form>
+            {% endif %}
+            {% if event.approved and event.flyer_needs_review and not event.flyer_generated %}
+              <form method="post" action="{{ url_for('review_event_flyer', event_id=event.id) }}">
+                <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                <input type="hidden" name="queue" value="{{ queue }}">
+                <input type="hidden" name="details" value="{{ flyer_version }}">
+                <button name="confirm" value="1">Confirm flyer matches</button>
+              </form>
+            {% endif %}
+            {% set actions = [('reject', 'Reject')] %}
+            {% if not event.approved %}
+              {% set actions = [('approve', 'Approve event')] + actions %}
+            {% elif event.has_flyer and not event.flyer_needs_review %}
+              {% set actions = [('publish', 'Publish')] + actions %}
+            {% endif %}
+            {% for action, label in actions %}
+              <form method="post" data-review-action="{{ action }}" action="{{ url_for('change_event', event_id=event.id, action=action) }}">
+                <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                <input type="hidden" name="queue" value="{{ queue }}">
+                <button {% if action == 'reject' %}class="secondary"{% endif %}>{{ label }}</button>
+              </form>
+            {% endfor %}
+            <a href="{{ url_for(endpoint, after=event.id) }}">Skip</a>
+          </div>
+          {% if event.approved and (not event.has_flyer or event.flyer_needs_review) %}
+            <details class="similar-events" {% if not can_generate_flyer and (not event.has_flyer or event.flyer_generated) %}open{% endif %}>
+              <summary>{{ "Replace flyer" if event.has_flyer else "Attach a flyer" }}</summary>
+              <form class="stack" method="post" enctype="multipart/form-data" action="{{ url_for('review_event_flyer', event_id=event.id) }}">
+                <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+                <input type="hidden" name="queue" value="{{ queue }}">
+                <label>Flyer file <input type="file" name="flyer" accept=".jpg,.jpeg,.png,.webp,.heic,.heif" required></label>
+                <button {% if can_generate_flyer or (event.has_flyer and not event.flyer_generated) %}class="secondary"{% endif %}>Upload flyer</button>
+              </form>
+            </details>
+          {% endif %}
+        </div>
+      {% else %}
+        <div class="empty">
+          <h2>You reached the end</h2>
+          <p>Skipped events are still pending.</p>
+          <a href="{{ url_for(endpoint) }}">Return to the first pending event</a>
+        </div>
+      {% endif %}
+    </div>
+  {% else %}
+    <div class="empty">
+      <h2>{{ "No student requests to review" if requests_only else "No drafts to review" }}</h2>
+      {% if not requests_only %}<p>New submissions and imported events will appear here.</p>{% endif %}
+    </div>
+  {% endif %}
 </section>
 {% endblock %}

@@ -1,69 +1,84 @@
 # Boiler Bulletin
 
-A Purdue West Lafayette event directory and an editorial desk for the person curating it. Students can browse and filter approved events without signing in. The event desk accepts manual submissions through a reusable HTML form and supports editing, publishing, unpublishing, and deleting events. Each saved event also has an editable caption to copy into Instagram.
+**AI-powered campus event discovery for Purdue University.**
 
-## Run locally
+Boiler Bulletin brings campus events scattered across organization pages, Instagram posts and flyers into one searchable student portal. A protected editorial workspace lets curators verify, correct and publish event information before it reaches students.
 
-Requires Python 3.9 or newer.
+## Features
+
+- **Student discovery:** Search and filter published events, submit new events, view shareable event details, and add events to a calendar.
+- **Data ingestion:** Discover public organization accounts, incrementally sync supported Instagram posts, and import normalized event records with persistent checkpoints, deduplication and bounded retries.
+- **Multimodal AI:** Extract event details from captions and flyers with Cloudflare Workers AI or OpenAI, decode QR registration links locally, and generate unbranded artwork for approved event flyers.
+- **Human-in-the-loop review:** Review student submissions and imported drafts, approve or reject with swipe or button controls, verify event details and flyers, then publish.
+- **Reliability and cost controls:** Inference caching, per-IP and global rate limits, bounded AI request budgets, WebP upload normalization, and duplicate detection.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A["Public Instagram posts / campus directories"] --> B["Discovery and incremental ingestion"]
+    C["Student submissions and flyer uploads"] --> D["Flyer normalization and QR decoding"]
+    B --> E["Multimodal event extraction"]
+    D --> E
+    E --> F["Validated drafts in SQLite"]
+    F --> G["Curator review and flyer preparation"]
+    G --> H["Approved events published"]
+    H --> I["Student discovery portal"]
+```
+
+| Layer | Technologies |
+| --- | --- |
+| Web application | Python, Flask, Jinja, JavaScript, CSS |
+| Data and ingestion | SQLite, Instaloader, normalized JSON imports |
+| AI | Cloudflare Workers AI, OpenAI |
+| Media | Pillow, WebP, HEIC, ZXing QR decoding |
+| Hosting configuration | Gunicorn, Render staging |
+
+## Quick start
+
+Python 3.13 is recommended to match the staging configuration.
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-python -c 'import secrets; print(secrets.token_urlsafe(18))'
-export ADMIN_PASSWORD='paste the generated password here'
+cp .env.example .env
+```
+
+Set your own `SECRET_KEY` and `ADMIN_PASSWORD` in the local, git-ignored `.env` using newly generated values. For example, run `python -c 'import secrets; print(secrets.token_urlsafe(32))'` once for each value. Never commit those values. Then run:
+
+```sh
 flask --app app run
 ```
 
-Open http://127.0.0.1:5000 for the student feed and http://127.0.0.1:5000/admin for the event desk. To try the full workflow, sign in, create a future event, save it as a draft, then publish the saved event. The SQLite file is created under `instance/`. Set `EVENT_DB` to use another file.
+- Student feed: http://127.0.0.1:5000/
+- Editorial workspace: http://127.0.0.1:5000/admin
 
-## Import drafts
+Manual event entry and duplicate checks can be exercised without AI credentials. For optional AI extraction and flyer generation, configure the authorized provider credentials in `.env` or your deployment environment.
 
-Source integrations can submit normalized event records through the CLI. Instagram and Facebook collection and automatic posting are outside this first build.
+## Try a fictional event
 
 ```sh
-flask --app app import-events path/to/events.json
+flask --app app import-events examples/mock-social-event.json
 ```
 
-The file is an array of records, for example:
+The fictional draft appears in the review queue, not the public feed. If necessary update the date to a future date, verify the details, approve it, attach a suitable flyer and publish. The student portal then displays the approved event.
 
-```json
-[
-  {
-    "source_key": "campus-calendar:example-event",
-    "title": "Student organization fair",
-    "starts_at": "2027-01-15T16:00",
-    "location": "Purdue Memorial Union",
-    "category": "Clubs",
-    "description": "An example event for testing the review workflow.",
-    "source_url": ""
-  }
-]
+## Documentation
+
+- [Setup, data import examples and staging configuration](docs/SETUP.md)
+- [Student submissions and editorial workflow](docs/WORKFLOW.md)
+- [Instagram discovery and ingestion](docs/INGESTION.md)
+- [Multimodal flyer review](docs/FLYER-REVIEW.md)
+
+## Tests
+
+```sh
+python -m unittest -v
 ```
 
-Use campus-local time and a stable, source-qualified key. Reimporting an existing key preserves the editor's saved changes. Imports start as drafts and go through the same review workflow as manually entered events.
+The test suite covers flyer extraction and event workflows. Live provider access depends on credentials, quotas and available public source content; a dry run may consume AI quota. Do not interpret the presence of tests as a claim of a verified production deployment.
 
-## Architecture
+## Development status
 
-Flask renders Jinja templates and stores events in SQLite. The student feed only queries published events. The password-gated event desk uses signed sessions and checks CSRF tokens for every form submission. Both the HTML form and the importer use the same validation rules. The single-admin setup is intended for local development. A hosted release needs production authentication, HTTPS, and persistent database storage.
-
-Feature branches target `develop`. The release PR targets `main` once the integrated app is ready.
-
-## Try a fictional social event
-
-With the app configured, run `flask --app app import-events examples/mock-social-event.json`.
-The fixture simulates a normalized Instagram result. Open the event desk and find
-**[Demo] Study Break and Board Games** under **Drafts to review**. Verify the public
-feed omits it, then select **Publish saved event** and search the student feed for
-**Study Break**. The listing uses the same HTML card as manually entered events.
-The event is fictional. If its date has passed, set a future date in the editor
-before publishing. Use **Unpublish** to return the event to the review queue.
-
-For two more fictional drafts, run
-`flask --app app import-events examples/mock-campus-events.json`.
-To try a picture, open a draft and paste a direct image link into **Picture URL**.
-Add a short description for screen readers if the image conveys information.
-Save the event to preview the picture in the editor, then publish it to see the
-image on the student card. Import records can also include optional
-`image_url` and `image_alt` fields.
+This branch contains the active review-queue implementation. Feature work targets `develop`; a release to `main` is a separate step. The Render configuration is for staging. Production deployment requires appropriate authentication, HTTPS, persistent storage, and verification of proxy and quota handling.

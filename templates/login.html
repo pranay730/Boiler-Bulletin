@@ -1,8 +1,8 @@
-{% extends "base.html" %}
+{% extends "admin-base.html" %}
 {% block title %}Admin sign-in · Boiler Bulletin{% endblock %}
 {% block content %}
-<section class="wrap content narrow">
-  <h1>Admin sign-in</h1>
+<section class="wrap content workspace admin-login">
+  <h1>Sign in to the event desk</h1>
   {% if unavailable %}
     <p>Set SECRET_KEY and ADMIN_PASSWORD on the server to enable admin access.</p>
   {% else %}
