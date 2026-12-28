@@ -654,14 +654,14 @@ def generate_event_flyer(event_id):
         flash("Flyer generation is unavailable. You can upload a flyer in Edit details.")
         return review_flyer_redirect(event_id)
 
-    fields = ("title", "category", "starts_at", "end_time", "location", "admission", "registration")
-    title, category, starts_at, end_time, location, admission, registration = (event[key] for key in fields)
+    fields = ("title", "category", "starts_at", "end_time", "location", "admission", "registration", "description")
+    title, category, starts_at, end_time, location, admission, registration, description = (event[key] for key in fields)
     time_range = display_time(starts_at[11:16])
     if end_time:
         time_range += f" to {display_time(end_time)}"
     try:
         flyer = flyer_generation.generate(token, title, category, full_event_date(starts_at),
-                                          f"{time_range} ET", location, admission, registration)
+                                          f"{time_range} ET", location, admission, registration, description=description)
     except (OSError, ValueError, KeyError, TypeError, Image.DecompressionBombError):
         flash("Flyer generation failed. Try again or upload a flyer in Edit details.")
         return review_flyer_redirect(event_id)
